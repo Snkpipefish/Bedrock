@@ -141,14 +141,17 @@ fetchers:
   usda_psd_india_sugar:
     module: bedrock.fetch.usda_psd
     cron: "0 22 12 * *"          # 12. i mnd 22:00 Oslo (etter WASDE 11.)
-    stale_hours: 720              # månedlig
+    # Siste rad er datert marketing-year-start (YYYY-10-01) og flytter
+    # seg kun én gang i året, når USDA legger til nytt MY (~mai, da
+    # fremtidsdatert → alder clampes til 0). Alderen vokser derfor
+    # naturlig til ~5500h (okt → mai). 720h ga rød monitor hver vinter
+    # (2026-12-21). 3200h: «aging» fra midten av februar, rød først hvis
+    # nytt MY mangler i slutten av juni. Feilet kjøring fanges av
+    # systemd OnFailure-notify.
+    stale_hours: 3200
     on_failure: log_and_skip
     table: fundamentals
     ts_column: date
-    # PSD lagrer marketing-year-projeksjoner med fremtidsdato (f.eks.
-    # 2026-10-01) — alder clampes til 0 i check_staleness. Dato-basert
-    # staleness er derfor svak for denne; feilet kjøring fanges av
-    # systemd OnFailure-notify i stedet.
     series_prefix: USDA_PSD_
 
   # Sub-fase 12.11+ session 154: UN Comtrade månedlig India sugar exports.
@@ -234,9 +237,10 @@ fetchers:
     cron: "0 6 12 * *"          # 12. i måneden 06:00 UTC (etter NOAAs ~10.-publisering)
     # ONI er 3-mnd løpende snitt datert center-måned (MAM → 04-01) og
     # publiseres ~10. i måneden etter sesong-slutt — dato-basert alder er
-    # dermed 40-75 dager i normal drift. 1900h (~79d) skiller ekte feil
-    # fra publiserings-lag uten falske alarmer.
-    stale_hours: 1900
+    # dermed 70-101 dager i normal drift (SON datert 10-01 kommer ~10. des
+    # og er siste verdi til ~10. jan). 1900h (~79d) ga «aging» det meste
+    # av hver måned (2026-12-21). 2500h (~104d) dekker hele syklusen.
+    stale_hours: 2500
     on_failure: log_and_skip
     table: fundamentals          # ADR-005: lagres som series_id="NOAA_ONI"
     ts_column: date
@@ -256,7 +260,11 @@ fetchers:
   crop_progress:
     module: bedrock.fetch.nass
     cron: "0 23 * 4-11 1"       # Mon 23:00 Oslo, kun apr-nov (NASS rel. 16 ET = 22 Oslo)
-    stale_hours: 200            # ukentlig under sesong; off-season vil naturlig vise stale
+    stale_hours: 200            # ukentlig under sesong
+    # Staleness måles kun mai-nov. Des-mar publiserer ikke NASS; april er
+    # utelatt fordi første rapport kommer først ~5. april og alderen fra
+    # november ellers ville gitt rød monitor den første uka.
+    active_months: [5, 6, 7, 8, 9, 10, 11]
     on_failure: log_and_skip
     table: crop_progress
     ts_column: week_ending

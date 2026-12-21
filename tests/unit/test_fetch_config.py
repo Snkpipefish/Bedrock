@@ -315,6 +315,38 @@ def test_check_staleness_future_dated_clamps_to_zero(tmp_path: Path) -> None:
     assert status.is_stale is False
 
 
+def test_check_staleness_off_season_is_not_stale(tmp_path: Path) -> None:
+    """Sesong-kilde utenfor active_months: gammel siste rad gir alder 0."""
+    store = DataStore(tmp_path / "bedrock.db")
+    _write_fundamentals(store, [("SEASONAL_X", "2024-11-29")])
+    spec = _fundamentals_spec(
+        series_prefix="SEASONAL_", stale_hours=200, active_months=[5, 6, 7, 8, 9, 10, 11]
+    )
+    off_season = datetime(2025, 2, 1, 12, 0, tzinfo=timezone.utc)
+    status = check_staleness("seasonal", spec, store, now=off_season)
+    assert status.age_hours == 0.0
+    assert status.is_stale is False
+
+
+def test_check_staleness_in_season_still_flags_stale(tmp_path: Path) -> None:
+    """Innenfor active_months skal en død sesong-kilde fortsatt flagges."""
+    store = DataStore(tmp_path / "bedrock.db")
+    _write_fundamentals(store, [("SEASONAL_X", "2024-11-29")])
+    spec = _fundamentals_spec(
+        series_prefix="SEASONAL_", stale_hours=200, active_months=[5, 6, 7, 8, 9, 10, 11]
+    )
+    in_season = datetime(2025, 6, 1, 12, 0, tzinfo=timezone.utc)
+    status = check_staleness("seasonal", spec, store, now=in_season)
+    assert status.is_stale is True
+
+
+def test_fetcher_spec_rejects_invalid_active_months() -> None:
+    with pytest.raises(ValueError):
+        _fundamentals_spec(active_months=[0, 13])
+    with pytest.raises(ValueError):
+        _fundamentals_spec(active_months=[])
+
+
 # ---------------------------------------------------------------------------
 # US business-day calendar
 # ---------------------------------------------------------------------------

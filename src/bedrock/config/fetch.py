@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -80,6 +80,13 @@ class FetcherSpec(BaseModel):
     # series_id-liste, `series_prefix` = prefix-match. Maks én av dem.
     series_filter: list[str] | None = None
     series_prefix: str | None = None
+    # Sesong-kilder (f.eks. NASS crop progress, kun apr-nov): måneder
+    # (1-12) der kilden forventes å publisere. Utenfor disse regnes
+    # alder som 0 — ellers står kilden rød hele off-season og maskerer
+    # ekte feil i monitoren (session 2026-12-21). None = hele året.
+    active_months: list[Annotated[int, Field(ge=1, le=12)]] | None = Field(
+        default=None, min_length=1
+    )
 
     model_config = ConfigDict(extra="forbid")
 
@@ -288,6 +295,8 @@ def check_staleness(
     # projeksjoner datert frem i tid) ga negativ alder. Clamp til 0 —
     # data som dekker fremtiden er per definisjon ikke stale.
     age_hours = max(age_hours, 0.0)
+    if spec.active_months is not None and resolved_now.month not in spec.active_months:
+        age_hours = 0.0
     is_stale = age_hours > spec.stale_hours
 
     return FetcherStatus(
