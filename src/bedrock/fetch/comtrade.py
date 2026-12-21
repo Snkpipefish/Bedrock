@@ -12,7 +12,10 @@ månedlig data (~2-4 mnd lag) — fanger policy-events kvartal-tidlig.
 API: https://comtradeapi.un.org/public/v1/preview/C/M/HS
 - C = Commodity, M = Monthly, HS = Harmonized System klassifisering
 - Public preview-endpoint krever INGEN nøkkel (~500 records/call gratis tier)
-- Rate limit: ingen offisiell, men gratis-API-etiquette (0.5s pacing)
+- Maks ÉN periode per kall (innført av UN høsten 2026 — flere perioder gir
+  HTTP 400 "Maximum number of periods for preview is 1")
+- Rate limit: HTTP 429 ved tette kall ("Try again in N seconds") — vi
+  pacer 2.5s mellom kall og venter + prøver på nytt ved 429
 
 Bruk for sukker:
     fetch_india_sugar_exports(from_year=2010) → fundamentals-rader
@@ -49,6 +52,12 @@ FLOW_IMPORT = "M"
 # Partner code 0 = World aggregate (sum av alle partnere)
 PARTNER_WORLD = 0
 
+# Preview-endepunktet struper tette kall med HTTP 429. Antall forsøk og
+# ventetid per forsøk før perioden gis opp.
+RATE_LIMIT_ATTEMPTS = 3
+RATE_LIMIT_WAIT_SEC = 5.0
+DEFAULT_PACING_SEC = 2.5
+
 
 class ComtradeFetchError(RuntimeError):
     """Comtrade API-fetch feilet."""
@@ -62,12 +71,13 @@ def fetch_comtrade_period(
     partner_code: int = PARTNER_WORLD,
     *,
     timeout: float = 30.0,
+    rate_limit_wait_sec: float = RATE_LIMIT_WAIT_SEC,
 ) -> list[dict[str, Any]]:
     """Hent Comtrade-data for én rapporteringsperiode.
 
     Args:
         reporter_code: M49-kode for rapporterende land (699=India)
-        period: "YYYYMM" for månedlig, "YYYY" for årlig
+        period: én "YYYYMM"-periode (preview tillater kun én per kall)
         cmd_codes: HS-koder å aggregere over (e.g. SUGAR_HS_CODES)
         flow_code: "X"=export, "M"=import
         partner_code: 0=verden (default), eller spesifikk partner
@@ -88,15 +98,23 @@ def fetch_comtrade_period(
         "partnerCode": partner_code,
     }
 
-    try:
-        response = http_get_with_retry(API_BASE, params=params, timeout=timeout)
-    except Exception as exc:
-        raise ComtradeFetchError(
-            f"comtrade {reporter_code}/{period}: network failure: {exc}"
-        ) from exc
+    response = None
+    for attempt in range(1, RATE_LIMIT_ATTEMPTS + 1):
+        try:
+            response = http_get_with_retry(API_BASE, params=params, timeout=timeout)
+        except Exception as exc:
+            raise ComtradeFetchError(
+                f"comtrade {reporter_code}/{period}: network failure: {exc}"
+            ) from exc
+        if response.status_code != 429 or attempt == RATE_LIMIT_ATTEMPTS:
+            break
+        _log.info("comtrade.rate_limited period=%s attempt=%d", period, attempt)
+        time.sleep(rate_limit_wait_sec)
 
-    if response.status_code != 200:
-        raise ComtradeFetchError(f"comtrade {reporter_code}/{period}: HTTP {response.status_code}")
+    if response is None or response.status_code != 200:
+        status = response.status_code if response is not None else "no response"
+        body = response.text[:200] if response is not None else ""
+        raise ComtradeFetchError(f"comtrade {reporter_code}/{period}: HTTP {status}: {body!r}")
 
     try:
         payload = response.json()
@@ -113,7 +131,8 @@ def fetch_comtrade_period(
 def fetch_india_sugar_exports(
     from_year: int = 2010,
     to_year: int | None = None,
-    pacing_sec: float = 0.5,
+    pacing_sec: float = DEFAULT_PACING_SEC,
+    today: date | None = None,
 ) -> pd.DataFrame:
     """Hent India sugar månedlig eksport-historikk som fundamentals-DataFrame.
 
@@ -127,36 +146,56 @@ def fetch_india_sugar_exports(
     Args:
         from_year: tidligste år (default 2010 — Comtrade har data fra 2010+)
         to_year: siste år (default = inneværende år)
-        pacing_sec: pause mellom kall (gratis-API-etiquette)
+        pacing_sec: pause mellom kall (gratis-API-etiquette + rate limit)
+        today: overstyr dagens dato (test) — måneder etter denne hoppes over
 
     Returns:
         DataFrame med (series_id, date, value)-rader. Date er måned-startdato
         (YYYY-MM-01). Tom DataFrame hvis ingen data.
+
+    Raises:
+        ComtradeFetchError hvis samtlige periode-kall feilet.
     """
+    resolved_today = today or date.today()
     if to_year is None:
-        to_year = date.today().year
+        to_year = resolved_today.year
 
     rows: list[dict[str, Any]] = []
     first = True
+    attempted = 0
+    failed_total = 0
 
     for year in range(from_year, to_year + 1):
-        # Bygg comma-separert månedsliste for hele året
-        months = ",".join(f"{year}{m:02d}" for m in range(1, 13))
-        if not first:
-            time.sleep(pacing_sec)
-        first = False
+        # Preview-endepunktet tillater kun én periode per kall — ett kall
+        # per måned, sekvensielt. Fremtidige måneder finnes ikke og hoppes over.
+        records: list[dict[str, Any]] = []
+        failed_months = 0
+        for month in range(1, 13):
+            if (year, month) > (resolved_today.year, resolved_today.month):
+                break
+            if not first:
+                time.sleep(pacing_sec)
+            first = False
 
-        try:
-            records = fetch_comtrade_period(
-                REPORTER_INDIA,
-                months,
-                SUGAR_HS_CODES,
-                FLOW_EXPORT,
-                PARTNER_WORLD,
-            )
-        except ComtradeFetchError as exc:
-            _log.warning("comtrade.year_failed year=%s error=%s", year, exc)
-            continue
+            period_str = f"{year}{month:02d}"
+            attempted += 1
+            try:
+                records.extend(
+                    fetch_comtrade_period(
+                        REPORTER_INDIA,
+                        period_str,
+                        SUGAR_HS_CODES,
+                        FLOW_EXPORT,
+                        PARTNER_WORLD,
+                    )
+                )
+            except ComtradeFetchError as exc:
+                failed_months += 1
+                _log.warning("comtrade.period_failed period=%s error=%s", period_str, exc)
+
+        failed_total += failed_months
+        if failed_months:
+            _log.warning("comtrade.year_partial year=%s failed_months=%d", year, failed_months)
 
         # Aggreger per måned (sum over HS-koder)
         monthly_agg: dict[str, dict[str, float]] = {}
@@ -199,6 +238,14 @@ def fetch_india_sugar_exports(
             )
 
         _log.info("comtrade.year_ok year=%s months=%d", year, len(monthly_agg))
+
+    # Hvis hvert eneste kall feilet er det en API-endring/utfall, ikke
+    # "ingen nye data" — feil hardt så runneren melder failed (systemd
+    # OnFailure-notify) i stedet for "OK → 0 rows".
+    if attempted and failed_total == attempted:
+        raise ComtradeFetchError(
+            f"comtrade: alle {attempted} periode-kall feilet ({from_year}-{to_year})"
+        )
 
     if not rows:
         return pd.DataFrame(columns=["series_id", "date", "value"])
