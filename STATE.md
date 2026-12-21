@@ -2,6 +2,57 @@
 
 ## Session log (most recent first)
 
+### 2026-12-21 — monitor rød: Comtrade-API endret + falske ferskhets-alarmer
+
+**Hva:** Operatør meldte feilmeldinger fra pipelinene.
+`session_health.sh` RØD: `fetcher_freshness` — stale
+`comtrade_india_sugar` og `usda_psd_india_sugar`, aging `crop_progress`
+og `enso`. Ingen failed units, boten kjører.
+
+**Rotårsak:**
+
+- **Comtrade (ekte feil):** UNs preview-endepunkt tillater nå kun én
+  periode per kall («Maximum number of periods for preview is 1»).
+  Henteren sendte tolv måneder i én kommaliste → HTTP 400 siden 15. nov,
+  logget advarsel og rapporterte «OK → 0 rows». Siste måned sto på mars.
+  Endepunktet struper også tette kall med HTTP 429.
+- **USDA PSD (falsk alarm):** henteren virker (4 rader per kjøring).
+  Radene er datert marketing-year-start (1. okt) og flytter seg kun én
+  gang i året (~mai), så 720 t-terskelen ga rød hver vinter.
+- **crop_progress (falsk alarm på vei):** NASS publiserer ikke des–mar;
+  ville gått rød rundt 22. des og stått slik til april.
+- **enso (falsk advarsel):** ONI er 70–101 dager gammel i normal drift
+  (kommentaren sa 40–75), 1900 t ga aging det meste av hver måned.
+
+**Gjort:**
+
+- `0291e37` fix(fetch): Comtrade henter én måned per kall, 2,5 s pause,
+  venter og prøver igjen ved 429, hopper over fremtidige måneder, og
+  kaster feil hvis samtlige kall feiler. 5 nye tester
+  (`tests/unit/test_fetch_comtrade.py`). Kjørt via systemd-unit:
+  april–august 2026 hentet (16 rader).
+- `0094951` fix(monitor): nytt felt `active_months` i `FetcherSpec`
+  (alder = 0 utenfor sesong), satt til mai–nov for `crop_progress`.
+  `usda_psd_india_sugar` 720 → 3200 t, `enso` 1900 → 2500 t. 3 nye
+  tester.
+
+**Verifisert:** 72 tester grønne (fetch-config/runner/comtrade-utvalg),
+ruff og pyright rene. Monitor kjørt til skjerm: `Overall: OK`, 28 fresh,
+1 aging (`comtrade_india_sugar` — siste måned aug, normalt UN-etterslep
+på ~4 mnd). Dagens `data/_meta/monitor_2026-12-21.json` eies av root og
+er IKKE oppdatert, så `session_health.sh` viser rød til monitor-timeren
+kjører 06:30 i morgen.
+
+**Åpent / neste:**
+
+1. **`bedrock-server` må restartes (sudo).** Kjørende prosess har gammel
+   `FetcherSpec` med `extra="forbid"` og avviser `active_months` →
+   `/api/ui/pipeline_health` gir 500 til restart. Resten av UI og boten
+   er ikke berørt.
+2. Svakhet: `pipeline_health` fanger `FetchConfigError`, men ikke
+   pydantic `ValidationError` → 500 i stedet for feilmelding i UI.
+3. Åpne punkter fra 24. og 25. nov uendret.
+
 ### 2026-11-25 — cot_ice stale: ICE flyttet årsfila til ny adresse
 
 **Hva:** Operatør meldte monitor-feil. `session_health.sh` RØD:
@@ -967,6 +1018,12 @@ Verifikasjon: pyright 0/0, ruff clean, **pytest 2929/2929 grønt** (5 min).
 
 ## Current state
 
+- **Drift (2026-12-21):** Comtrade-henteren skrevet om til ett kall per
+  måned etter API-endring hos UN (`0291e37`); data til og med aug 2026.
+  Ferskhets-terskler rettet for USDA PSD og ENSO, og `crop_progress`
+  måles kun mai–nov via nytt `active_months`-felt (`0094951`). Monitor
+  OK ved manuell kjøring. **`bedrock-server` må restartes** for at
+  pipeline-helse-panelet i UI skal virke igjen.
 - **Drift (2026-11-24):** boten var død 11.–24. nov (exit 78) fordi
   Regnbue (`~/prosjekter/setups`) fornyet de delte cTrader-tokenene i
   `secrets.env` og dermed drepte botens in-memory-tokens. Restartet;
