@@ -117,6 +117,8 @@ data/manual/unica_archive/
 
 # signals-all sidecar (kjøre-metadata per output, skrives hver kjøring)
 data/*.last_run.json
+# Arkiv av bot-feeden (gzip-kopi per regen, scripts/archive_bot_feed.py)
+data/_meta/feed_archive/
 # SQLite WAL/shm (opprettes når server/tester åpner DB i WAL-modus)
 data/bedrock.db-shm
 data/bedrock.db-wal

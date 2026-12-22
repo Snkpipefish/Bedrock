@@ -13,8 +13,13 @@ WorkingDirectory=/home/pc/bedrock
 #   data/signals.json     — alle 22 instrumenter (for compare/UI)
 #   data/signals_bot.json — kun whitelist-instrumenter med bot-navn
 #                           (kun denne pushes til scalp-edge-bot)
+# Bot-feeden skrives via scripts/signals_bot_regen.sh, samme vei som
+# fetch-unitene bruker. Da går skrivingen under regen-låsen (to signals-all
+# skriver aldri feeden samtidig), og versjonen havner i feed-arkivet.
+# Holder en annen regen låsen, avslutter skriptet straks med 0, og den
+# pågående kjøringen tar en runde til.
 ExecStart=/home/pc/bedrock/.venv/bin/bedrock signals-all
-ExecStart=/home/pc/bedrock/.venv/bin/bedrock signals-all --bot-only --output data/signals_bot.json
+ExecStart=/home/pc/bedrock/scripts/signals_bot_regen.sh
 StandardOutput=journal
 StandardError=journal
 
