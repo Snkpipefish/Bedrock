@@ -1,0 +1,22 @@
+# bedrock-bot-watch.timer: kjører bot-vakten hvert 5. minutt, hele døgnet
+#
+# Vakten avgjør selv om markedet er åpent (sommertid håndteres i skriptet),
+# så timeren går også i helgene.
+#
+# Etter dvale fyrer timeren i det maskinen våkner. Skriptet ser da at
+# maskinen nettopp våknet, og kan tidligst varsle 20 min senere.
+#
+# Ingen Persistent=true: en tapt kjøring tas ikke igjen, neste kommer innen
+# 5 minutter. Ingen Requires= på servicen: da ville den blitt startet en
+# ekstra gang hver gang timeren aktiveres.
+#
+# Manuelt redigert. Ikke auto-generert.
+[Unit]
+Description=Bedrock bot-vakt timer (hvert 5. minutt)
+
+[Timer]
+OnCalendar=*:0/5
+Unit=bedrock-bot-watch.service
+
+[Install]
+WantedBy=timers.target

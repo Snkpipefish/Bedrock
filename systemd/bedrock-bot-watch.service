@@ -1,0 +1,44 @@
+# bedrock-bot-watch: desktop-varsel når boten slutter å avstemme mot megler
+#
+# Bakgrunn: to ganger på seks uker var boten ute i dagevis uten at noen
+# fikk vite det — død 11.–24. nov (exit 78 etter token-feil) og hengt
+# 14.–19. des (prosessen levde, men logget ingenting). Frisk bot logger
+# «[RECONCILE]» ca. hvert 15. minutt.
+#
+# Trigges hvert 5. minutt av bedrock-bot-watch.timer. Skriptet varsler med
+# notify-send (kun skjerm, ingen mobilkanal) når markedet er åpent
+# (søn 23:00–fre 22:00 Europe/Oslo), maskinen har vært våken i minst
+# 20 min og boten ikke har logget «[RECONCILE]» på 25 min — eller
+# bot-uniten står i «failed». Høyst ett varsel per time. Vakten restarter
+# aldri noe selv. Regler og terskler står øverst i
+# scripts/bot_reconcile_watch.py.
+#
+# /usr/bin/python3 -I og kun standardbiblioteket: vakten skal virke også
+# når .venv er ødelagt.
+#
+# LogLevelMax=notice: 288 kjøringer i døgnet skal ikke fylle journalen med
+# «Starting…/Finished…». Skriptet skriver bare når det varsler eller
+# feiler, og SyslogLevel=notice slipper de linjene gjennom.
+#   Går vakten?     systemctl --user list-timers bedrock-bot-watch.timer
+#   Hva mener den?  python3 /home/pc/bedrock/scripts/bot_reconcile_watch.py --dry-run
+#
+# Exit 1 = fikk ikke lest status eller levert varselet. Uniten står da som
+# failed til neste vellykkede kjøring, og vises i scripts/session_health.sh.
+# Får skriptet ikke lest journalen i mer enn 25 våkne minutter mens markedet
+# er åpent, varsler det selv: «Bot-vakten får ikke lest status», høyst én
+# gang per time. Derfor ingen OnFailure=bedrock-notify@ her: med timer hvert
+# 5. minutt ville det gitt 12 varsler i timen.
+#
+# Manuelt redigert. Ikke auto-generert.
+[Unit]
+Description=Bedrock bot-vakt: varsler når boten ikke avstemmer mot megler
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/pc/bedrock
+ExecStart=/usr/bin/python3 -I /home/pc/bedrock/scripts/bot_reconcile_watch.py
+TimeoutStartSec=120
+SyslogLevel=notice
+LogLevelMax=notice
+StandardOutput=journal
+StandardError=journal
