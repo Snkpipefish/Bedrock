@@ -1,0 +1,43 @@
+# bedrock-backup-tradelog: nattlig kopi av handelsloggen + diskplass-vakt
+#
+# Hvorfor:
+#   data/bot/signal_log.json er den eneste oversikten over handlene og
+#   finnes ett sted. 2026-11-09 gjorde full disk at boten mistet en
+#   logg-skriving. Loggen er ikke i git (kontodata, og repoet pushes
+#   automatisk til GitHub), så kopien legges utenfor repoet.
+#
+# Hva (scripts/backup_trade_log.py):
+#   - Kopierer loggen til ~/bedrock-backup/signal_log_<dato>.json etter å
+#     ha sjekket at den er gyldig JSON med en entries-liste. Atomisk
+#     skriving, de 30 nyeste kopiene beholdes.
+#   - Varsler på skrivebordet når loggen har færre entries enn forrige
+#     kopi. Boten legger bare til, så færre betyr at handler mangler
+#     (typisk: fila ble borte og boten startet en ny logg). Det er ikke
+#     en feil i kopieringen (exit 0). Siste fulle kopi ryddes ikke bort
+#     før loggen har vokst forbi den.
+#   - Varsler på skrivebordet når disken repoet ligger på har under 5 GB
+#     ledig.
+#
+# Annen målmappe:
+#   Sett Environment=BEDROCK_BACKUP_DIR=/sti/utenfor/repoet i en drop-in
+#   (systemctl --user edit bedrock-backup-tradelog.service).
+#
+# Feil:
+#   Ugyldig eller manglende logg gir exit 1. Eldre kopier røres ikke, og
+#   OnFailure sender skrivebordsvarsel via bedrock-notify@.
+#
+# Kjøres med /usr/bin/python3 og kun standardbiblioteket, slik at kopien
+# tas også om .venv skulle være ødelagt. Startes av timeren — tjenesten
+# har derfor ingen [Install]-seksjon.
+#
+# Manuelt redigert. Ikke auto-generert.
+[Unit]
+Description=Bedrock backup: nattlig kopi av handelsloggen + diskplass-vakt
+OnFailure=bedrock-notify@%N.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/pc/bedrock
+ExecStart=/usr/bin/python3 /home/pc/bedrock/scripts/backup_trade_log.py
+StandardOutput=journal
+StandardError=journal

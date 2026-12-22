@@ -1,0 +1,19 @@
+# bedrock-backup-tradelog.timer: nattlig kopi av handelsloggen kl 03:10
+#
+# 03:10 lokal tid — maskinen står som regel på om natta, og tidspunktet
+# ligger mellom de andre nattjobbene (03:00 weather, 03:15 yahoo_macro,
+# 03:30 signals-all).
+#
+# Persistent=true: var maskinen av kl 03:10, tas kopien ved neste oppstart.
+#
+# Manuelt redigert. Ikke auto-generert.
+[Unit]
+Description=Bedrock backup-tradelog timer (daglig 03:10)
+
+[Timer]
+OnCalendar=*-*-* 03:10:00
+Persistent=true
+Unit=bedrock-backup-tradelog.service
+
+[Install]
+WantedBy=timers.target
