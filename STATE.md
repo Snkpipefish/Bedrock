@@ -2,6 +2,118 @@
 
 ## Session log (most recent first)
 
+### 2026-12-22 (b) — trinn 1 gjennomført: varselvakt, ekte lukkinger bokført, risiko 0,5 %, kopi og arkiv
+
+**Hva:** Operatør godkjente trinn 1 i tiltakslista («Ja, start trinn
+1»): skjermvarsel i stedet for mobil («vi trenger ikke nå meg på
+mobil»), og bot-stopp for bokføring «når det er klart». Tre deler ble
+bygget av hver sin agent, gransket adversarielt og rettet. Deretter
+leste jeg koden, kjørte testene (388 nye, 418 bot-tester) og tok dem
+inn én commit om gangen.
+
+**Commits:**
+- `e60a20d` feat(signals): bot-feeden arkiveres ved hver regenerering
+  (`scripts/archive_bot_feed.py`, krok før og etter signals-all i
+  `scripts/signals_bot_regen.sh`; 03:30-uniten går nå via wrapperen).
+- `08f0106` feat(bot): nattlig kopi av handelsloggen til
+  `~/bedrock-backup` (30 kopier, krympe-vakt, diskvakt under 5 GB).
+- `57235fd` feat(bot): `scripts/bot_reconcile_watch.py` + timer hvert
+  5. min. Skjermvarsel når markedet er åpent, maskinen har vært våken
+  20 min og siste `[RECONCILE]` er eldre enn 25 min, eller uniten er
+  failed. Avspilt fra 9. nov: varsel bare i de to kjente utfallene
+  (11. nov 15:05 og 14. des 00:45).
+- `9f5f9a5` fix(bot): `scripts/backfill_lost_close_pnl.py` summerer
+  alle closing-deals, setter `pnl_real`, volumkontroll, `--expect-sum`,
+  nekter når boten kjører. `data/bot/signal_log.json.bak-*` i
+  `.gitignore`.
+- `36d9b30` config(bot): `risk_pct` 1,0/0,5/0,25 → 0,5/0,25/0,125.
+
+**Bokføring mot megler (22:30:42–22:31:25, boten stoppet i 43 s):**
+- Tørrkjøring først. Alle tre kontrollsummer traff: fem posisjoner
+  +20 357,03 (avvik 0,00), GBPUSD 17734498 +16 705,01 (avvik 0,00),
+  60 lost-close + 17260893 + 17268156 = −18 544,10 mot −18 544
+  (avvik 0,10). Deretter `--apply`.
+- 68 entries skrevet: 8 foreldreløse (+32 986,44 NOK) og 60 lost-close
+  (ekte −14 468,50 mot estimat +41 869,62). Resultat snudd for 7
+  (5 vinn→tap, 2 tap→vinn). Årsak: 46 SL, 11 TP, 11 TRAIL.
+- Etterpå: 4 åpne i loggen = meglers 4. Ingen lost-close uten
+  `pnl_real`. Alle 143 lukkede handler fra 4. sep er megler-bekreftet.
+- Avstemt mot kontoen: 30 lukkinger fra 9. nov 13:13 til 22. des 22:31
+  summerer +47 981,14 = balanseendringen 397 886,81 → 445 867,95, og
+  hvert av de 15 delvinduene mellom balanseavlesningene treffer på øret.
+- Backup fra før skrivingen: `data/bot/signal_log.json.bak-20261222T213125`.
+  `daily_loss_state.json` urørt.
+- Boten etter restart: `[KLAR]` 22:31:30, tok over 4 posisjoner 22:31:50.
+  Sperrede tapsnivåer 35 signal-id-er / 79 nivåer (21. des: 37 / 81).
+
+**Tall etter bokføring** (erstatter gjennomgangens logg-baserte tall for
+4. sep–9. nov; R på planlagt stopp):
+
+| Utvalg | n | Vinnere | Sum R | Snitt | 90 % KI | NOK |
+|---|---|---|---|---|---|---|
+| Alle fra 4. sep | 143 | 30 % | −13,66 | −0,10 | [−0,27, +0,10] | −42 728 |
+| Energi (pauset 9. nov) | 40 | 20 % | −21,48 | −0,54 | [−0,74, −0,30] | −82 165 |
+| Uten energi | 103 | 34 % | +7,82 | +0,08 | [−0,16, +0,32] | +39 437 |
+| Dagens regler (fra 9. nov 20:37) | 21 | 33 % | +4,74 | +0,23 | [−0,37, +0,92] | +20 844 |
+
+Uten energi per horisont: SCALP 21 handler +0,42R [−0,17, +1,06],
+SWING 31 +0,32R [−0,24, +0,93], MAKRO 51 −0,21R [−0,40, −0,02]. MAKRO
+er eneste horisont med negativt snitt (tre sammenlignet, så intervallet
+er for smalt). Konto 445 867,95 NOK etter US100-tap −3 381,75 i dag.
+
+**Risiko 0,5 % — begrunnelse (operatør hadde ingen preferanse):** ingen
+påvist kant, og ca. 440 handler trengs for å se +0,2R. Bootstrap over de
+143 bekreftede handlene, 20 000 kjøringer, 200 handler fram:
+
+| Hvis | Fall ≥ 10 % (1,0 → 0,5) | Fall ≥ 15 % | Median resultat |
+|---|---|---|---|
+| kant null | 79 % → 19 % | 41 % → 2 % | +5 % → +3 % |
+| som målt (−0,10R) | 95 % → 52 % | 74 % → 16 % | −9 % → −5 % |
+| kant +0,2R | 14 % → 0 % | 1 % → 0 % | +44 % → +20 % |
+
+Commit-teksten i `36d9b30` bruker de 72 handlene som var bekreftet før
+bokføringen (snitt −0,28R); tabellen over er den oppdaterte. Daglig
+tapsgrense (2 %) er uendret og tilsvarer nå fire fulle tap. Minste-lot-
+regelen slår ikke inn oftere (loggede lots ligger godt over minste lot).
+Angre: tallene tilbake i `config/bot.yaml` og `RiskPctConfig`.
+
+**Operatørens forslag om bare natt/Asia-økt — ikke innført.** Etter
+bokføringen, åpningstid norsk tid, alle fra 4. sep: natt 23–08: 53
+lukkede, +0,02R [−0,28, +0,35]. Europa 08–15: 26 lukkede (14 dager),
+−0,64R [−0,83, −0,42], −41 760 NOK. USA 15–23: 64 lukkede, +0,03R
+[−0,27, +0,34]. Natt er altså ikke bedre enn USA-økta; det er
+dagtid 08–15 som er svak (permutasjonstest p ≈ 0,006, uten energi
+p ≈ 0,025). For tynt til en regel: 20 av 26 er fra sep–okt før
+regelendringene, 15 av 26 er MAKRO som holdes i dager, og handlene
+klumper seg på 14 dager. Under dagens regler: 3 lukkede. Følges videre.
+(Tallene jeg ga operatør før bokføringen — natt −0,23R, Europa −0,58R,
+USA −0,10R — var fra de 72 som da var bekreftet.)
+
+**På maskinen:** `bedrock-bot-watch.timer` og
+`bedrock-backup-tradelog.timer` er lenket og aktivert. `~/bedrock-backup/`
+opprettet (0700), første kopi tatt og oppdatert etter bokføringen.
+`systemctl --user daemon-reload` kjørt for signals-all-uniten.
+
+**Kjente hull:**
+- Vakten kjenner ikke helligdager (25. des og 1. jan er fredager).
+  Kobler megler fra kontoen da, kommer falske skjermvarsler hver time.
+- Vakten ser ikke at den selv er ødelagt eller stoppet; uniten vises
+  som failed i `scripts/session_health.sh`.
+- Kopien av loggen ligger på samme disk som loggen.
+- En manuell `bedrock signals-all --bot-only` mens regen-skriptets egen
+  signals-all regner, arkiveres ikke.
+- 102 entries fra mai–3. sep er bokført av den gamle backfill-versjonen
+  (bare første closing-deal, uten `pnl_real`). Ikke rørt.
+
+**Rapporten** er oppdatert med ny seksjon «Gjennomført 22. desember» og
+status Ferdig på de fire trinn 1-radene.
+
+**Neste:** trinn 2 (botfeilene): samme-retning-sjekk ved ordresending,
+behold TP når stoppen endres før T1, lukk foreldreløse logg-linjer ved
+oppstart, watchdog + full reconnect etter token-bytte (før ca. 11. jan
+2027 kl. 10:53), datorulling i tapstelleren, logg feilsvar fra megler.
+Åpent fra 21. des: restart av `bedrock-server`.
+
 ### 2026-12-22 — full gjennomgang av bot, setups og lønnsomhet (ren analyse)
 
 **Hva:** Operatør ba om vurdering av bot, setups og lønnsomhet, og en
@@ -1085,15 +1197,22 @@ Verifikasjon: pyright 0/0, ruff clean, **pytest 2929/2929 grønt** (5 min).
 
 ## Current state
 
-- **Edge (2026-12-22, full gjennomgang):** ingen påvist kant. Konto
-  ca. 449 250 NOK (−8,0 % siden 14. sep); etter 9. nov +5,50R på 20
-  handler, 90 % [−0,34, +0,97]. Loggen avviker fra kontoen (+60 413 i
-  R2, −37 062 etter 9. nov). Grunnfeil funnet, ikke rettet: flere
-  D1-rader per dag (ATR 0,60 av ekte), live-candles close = low,
-  samme-retning-hull, TP slettes ved stoppendring, watchdog/token
-  (neste token-utløp ca. 11. jan 2027 kl. 10:53), oppetid 30 %. Score
-  og nivåer viser ingen målbar kant på 1–10 dager. Rapport med 19
-  prioriterte tiltak: https://claude.ai/artifact/SfrjfjyRhnVBx25RwgMzz3
+- **Edge (2026-12-22, etter bokføring):** ingen påvist kant. Konto
+  445 867,95 NOK (−8,7 % siden 14. sep). Alle 143 lukkede handler fra
+  4. sep er megler-bekreftet: −0,10R per handel [−0,27, +0,10]; energi
+  −21,5R på 40 (pauset), uten energi +7,8R på 103; dagens regler (fra
+  9. nov) +4,74R på 21, 90 % [−0,37, +0,92]. Loggen stemmer med kontoen
+  på øret fra 9. nov. Risiko per handel 0,5 / 0,25 / 0,125 % (`36d9b30`).
+- **Trinn 1 ferdig (2026-12-22):** skjermvarsel når boten ikke avstemmer
+  (`bedrock-bot-watch.timer`), nattlig kopi av handelsloggen til
+  `~/bedrock-backup` (`bedrock-backup-tradelog.timer`), feed-arkiv i
+  `data/_meta/feed_archive/`, rettet backfill-skript med `--expect-sum`.
+  Grunnfeil funnet, ikke rettet (trinn 2–5): flere D1-rader per dag
+  (ATR 0,60 av ekte), live-candles close = low, samme-retning-hull, TP
+  slettes ved stoppendring, watchdog/token (neste token-utløp ca.
+  11. jan 2027 kl. 10:53), oppetid 30 %. Score og nivåer viser ingen
+  målbar kant på 1–10 dager. Rapport og tiltaksliste:
+  https://claude.ai/artifact/SfrjfjyRhnVBx25RwgMzz3
 - **Drift (2026-12-21):** Comtrade-henteren skrevet om til ett kall per
   måned etter API-endring hos UN (`0291e37`); data til og med aug 2026.
   Ferskhets-terskler rettet for USDA PSD og ENSO, og `crop_progress`
@@ -1668,6 +1787,17 @@ ferdig og 12.6-rebalansering er gjort.
   `git status` før retry; aldri `git add -u`.
 
 ## Open questions to user
+
+### Session 2026-12-22 — trinn 1
+
+- **Tidsvindu for nye handler?** Operatør foreslo bare natt/Asia-økt.
+  Tallene viser at natt og USA-økta er like (rundt null), mens dagtid
+  08–15 er svak (−0,64R på 26 handler over 14 dager). Ikke innført;
+  for tynt grunnlag. Skal dagtid sperres likevel, er det én
+  config-styrt endring.
+- **Kopi av handelsloggen til en annen disk?** I dag ligger kopien i
+  `~/bedrock-backup` på samme disk. `BEDROCK_BACKUP_DIR` eller `--dest`
+  peker den et annet sted (USB, annen maskin).
 
 ### Session 2026-11-24 — tokens delt med Regnbue
 
