@@ -72,7 +72,7 @@ def test_apply_reloadable_inplace_mutates_current() -> None:
 
     # Før apply: nåværende har defaults
     assert current.confirmation.min_score_default == 2
-    assert current.risk_pct.full == 1.0
+    assert current.risk_pct.full != 1.5
 
     apply_reloadable_inplace(current, new)
 

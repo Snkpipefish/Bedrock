@@ -70,6 +70,9 @@ def config() -> ReloadableConfig:
     # Tester er broker-agnostiske: USD-konto → quote→konto-kurs = 1.0
     # uten USDNOK-feed i stubben.
     cfg.sizing.account_currency = "USD"
+    # Faste risk-tiers: volum-regnestykkene i testene bruker 1 % som full
+    # risiko, uavhengig av defaultene (halvert 2026-12-22).
+    cfg.risk_pct.full, cfg.risk_pct.half, cfg.risk_pct.quarter = 1.0, 0.5, 0.25
     return cfg
 
 

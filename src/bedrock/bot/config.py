@@ -78,11 +78,14 @@ class ConfirmationConfig(BaseModel):
 
 
 class RiskPctConfig(BaseModel):
-    """Risk-% tier for position sizing (reloadable)."""
+    """Risk-% tier for position sizing (reloadable).
 
-    full: float = 1.0
-    half: float = 0.5
-    quarter: float = 0.25
+    Halvert 2026-12-22 (var 1.0 / 0.5 / 0.25) til kanten er målt.
+    """
+
+    full: float = 0.5
+    half: float = 0.25
+    quarter: float = 0.125
 
     model_config = ConfigDict(extra="forbid")
 

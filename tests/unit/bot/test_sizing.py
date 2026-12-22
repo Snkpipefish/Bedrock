@@ -22,7 +22,9 @@ def _run(
     cfg: RiskPctConfig | None = None,
     rules: dict | None = None,
 ) -> float:
-    cfg = cfg or RiskPctConfig()
+    # Faste tiers: testene sjekker hvilken tier som velges, ikke hva
+    # defaultene er (de ble halvert 2026-12-22).
+    cfg = cfg or RiskPctConfig(full=1.0, half=0.5, quarter=0.25)
     sig: dict = {}
     if grade is not None:
         sig["grade"] = grade
