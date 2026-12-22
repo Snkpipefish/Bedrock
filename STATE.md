@@ -2,6 +2,73 @@
 
 ## Session log (most recent first)
 
+### 2026-12-22 — full gjennomgang av bot, setups og lønnsomhet (ren analyse)
+
+**Hva:** Operatør ba om vurdering av bot, setups og lønnsomhet, og en
+rapport for å forbedre koden og øke fortjenesten. Ren analyse — ingen
+kode eller config endret, boten ikke rørt. Åtte analytikere, ni
+uavhengige verifikatorer (61 funn bekreftet, 27 delvis og rettet, 0
+motbevist) og fire granskere av utkastet.
+
+**Rapport:** «Vurdering av bot, setups og lønnsomhet» (Claude Docs):
+https://claude.ai/artifact/SfrjfjyRhnVBx25RwgMzz3
+
+**Hovedfunn (verifisert):**
+
+1. **Kontoen er fasit, loggen avviker.** 488 358 (14. sep) → 397 887
+   (9. nov) → 442 535 (21. des) + 6 714 TP 22. des ≈ 449 250 NOK
+   (−8,0 %). Loggen viser 60 413 for mye i R2 (lost-close-estimater) og
+   mangler 37 062 etter 9. nov (seks megler-lukkinger mens prosessen var
+   nede; `exit.py:1550–1558` avstemmer bare states i minnet).
+2. **Etter 9. nov:** 20 lukkede (inkl. ulogget GBPUSD-TP), +5,50R,
+   +24 226 NOK, snitt +0,28R, 90 % [−0,34, +0,97]. Fire TP +14,1R, de
+   16 andre −8,6R. +2,1R uten SPX500-dobbelordren 9. des. Ingen påvist
+   kant; ca. 440 handler trengs for å se +0,2R med 80 % styrke.
+3. **`prices` (tf=D1) har 4–10 rader per dag siden 26. april**
+   (`fetch/yahoo.py:203`, `data/store.py:515` tar «siste N rader»). ATR
+   median 0,60 av ekte (145 handler); stopp 0,20/0,58/0,98 ekte ATR mot
+   0,3/1,0/1,5. Også: 19 handelsdager mangler 13. juli–7. aug, sølv og
+   kobber blander to kontrakter, nivåer regnes på futures mens boten
+   handler CFD. Kroneeffekt ikke påvist.
+4. **Live-candles får close = low** (`bot/entry.py:393`, `:438`): BUY
+   fikk wick-poenget 0 av 116, 361 av 362 SELL-forsøk bekreftet.
+5. **Score og nivåer uten målbar kant:** rang-IC −0,006..+0,006 på
+   1–10 dager (høst 2010–2026), live −0,02 mot R (n=72); ekte nivå
+   minus placebo 0,00 ± 0,02R (179 180 setups).
+6. **Oppetid 30,4 %** av markedstiden 9. nov–21. des (sov 43,6 %, død
+   13,2 %, hengt 12,2 %). Watchdog blind ca. 17 min etter oppvåkning
+   (`ctrader_client.py:1122`), hang 5,6 døgn fra 14. des. Token-fornyelse
+   midt i økt etterlater boten uten kontotilgang; **neste utløp ca.
+   man 11. jan 2027 kl. 10:53**.
+7. **Vakter som ikke vokter:** samme-retning sjekkes ikke ved
+   ordresending (14 dobbeltposisjoner), stoppendring uten TP sletter TP
+   hos megler (`exit.py:296`), daglig tapsteller slettes etter søvn over
+   UTC-midnatt (`safety.py:146`), kill-switch 404, installert
+   server-unit har `BEDROCK_BOT_INCLUDE_UNPUBLISHED=true` (repo: false).
+8. **Virker:** megler-SL/TP og sizing (119 804 mot 119 625 NOK på 32
+   fulle stopp), energi-pausen, motor/generator deterministisk.
+
+**Anbefalt rekkefølge (se rapporten, 19 tiltak):** (1) varsel til
+telefon + regnskap/backfill + risikovalg, (2) botfeil: samme-retning,
+TP før T1, foreldreløse logg-linjer, watchdog/token (før 11. jan),
+tapsteller, logg feilsvar — deretter oppetid, (3) candle-close og én
+bar per sesjon med skyggekjøring, én endring om gangen, (4) måling:
+M15/H1-candles, score-kontroll, (5) motor, MAKRO-exit, prisrom.
+
+**Advarsler fra verifiseringen:** ikke «TP på alle stoppendringer»
+(bare før T1); behold 78 i `RestartPreventExitStatus` (nullstill
+token-flaggene i stedet); ikke hold maskinen våken før watchdog og
+token-innlogging er rettet; «ingen data» skal ikke ut av max_score i
+første steg; `scripts/backfill_lost_close_pnl.py` bruker bare én
+closing-deal og setter ikke `pnl_real` — rett før bruk og kontroller mot
+kontosummene (+20 357,03 / +16 705,01 / −18 543,69).
+
+**Verifisert:** ingen kode kjørt mot megler; alt skrivebeskyttet.
+Arbeidsfiler lå i sessionens scratchpad (ikke i repoet).
+
+**Neste:** operatør velger hva som skal gjøres først. Åpne punkter fra
+21. des (restart av `bedrock-server`) står.
+
 ### 2026-12-21 — monitor rød: Comtrade-API endret + falske ferskhets-alarmer
 
 **Hva:** Operatør meldte feilmeldinger fra pipelinene.
@@ -1018,6 +1085,15 @@ Verifikasjon: pyright 0/0, ruff clean, **pytest 2929/2929 grønt** (5 min).
 
 ## Current state
 
+- **Edge (2026-12-22, full gjennomgang):** ingen påvist kant. Konto
+  ca. 449 250 NOK (−8,0 % siden 14. sep); etter 9. nov +5,50R på 20
+  handler, 90 % [−0,34, +0,97]. Loggen avviker fra kontoen (+60 413 i
+  R2, −37 062 etter 9. nov). Grunnfeil funnet, ikke rettet: flere
+  D1-rader per dag (ATR 0,60 av ekte), live-candles close = low,
+  samme-retning-hull, TP slettes ved stoppendring, watchdog/token
+  (neste token-utløp ca. 11. jan 2027 kl. 10:53), oppetid 30 %. Score
+  og nivåer viser ingen målbar kant på 1–10 dager. Rapport med 19
+  prioriterte tiltak: https://claude.ai/artifact/SfrjfjyRhnVBx25RwgMzz3
 - **Drift (2026-12-21):** Comtrade-henteren skrevet om til ett kall per
   måned etter API-endring hos UN (`0291e37`); data til og med aug 2026.
   Ferskhets-terskler rettet for USDA PSD og ENSO, og `crop_progress`
