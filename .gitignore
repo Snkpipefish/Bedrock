@@ -53,6 +53,8 @@ data/bot/trade_log.jsonl
 data/bot/daily_loss_state.json
 data/bot/agri_symbol_info.json
 data/bot/*.tmp
+# Backuper skriptene legger ved siden av handelsloggen (samme kontodata)
+data/bot/signal_log.json.bak-*
 data/bot/confirmation_stats.json
 
 # Sub-fase 12.11+: signals_bot.json regenereres av hver fetcher's
