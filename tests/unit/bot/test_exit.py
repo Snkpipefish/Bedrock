@@ -828,6 +828,57 @@ def test_compute_weekend_sl_none_when_not_tighter(
     assert new_sl is None
 
 
+@pytest.mark.parametrize(
+    ("direction", "break_even", "close", "trail", "tighter"),
+    [
+        # Helge-stoppen blir close ∓ 1,5 x 0,005 = 1.0875 (kjøp) / 1.0725 (salg).
+        ("buy", 1.0800, 1.0950, 1.0900, None),
+        ("buy", 1.0800, 1.0950, 1.0850, 1.0875),
+        ("sell", 1.0800, 1.0650, 1.0700, None),
+        ("sell", 1.0800, 1.0650, 1.0750, 1.0725),
+    ],
+    ids=[
+        "kjøp-trail-strammere",
+        "kjøp-helg-strammere",
+        "salg-trail-strammere",
+        "salg-helg-strammere",
+    ],
+)
+def test_compute_weekend_sl_is_measured_against_the_trail_after_t1(
+    safety: SafetyMonitor,
+    config: ReloadableConfig,
+    tmp_path: Path,
+    direction: str,
+    break_even: float,
+    close: float,
+    trail: float,
+    tighter: float | None,
+) -> None:
+    """Etter T1 er stoppen megleren har trailen, ikke break-even."""
+    client = _make_client_stub(symbol_map={"EURUSD": 1})
+    entry = EntryEngine(
+        client=client,
+        safety=safety,
+        config=config,
+        active_states=[],
+        stats_path=tmp_path / "s.json",
+    )
+    ex = ExitEngine(
+        client=client,
+        safety=safety,
+        config=config,
+        active_states=[],
+        entry=entry,
+        trade_log_path=tmp_path / "l.json",
+    )
+    state = _in_trade_state(direction=direction, stop_price=break_even)
+    state.trail_level = trail
+
+    new_sl = ex._compute_weekend_sl(state, close, 0.005)
+
+    assert new_sl == (pytest.approx(tighter) if tighter else None)
+
+
 def test_set_break_even_buy_sends_amend(
     safety: SafetyMonitor,
     config: ReloadableConfig,

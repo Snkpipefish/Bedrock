@@ -308,7 +308,7 @@ class ExitEngine:
             if weekend["tighten_sl"] and horizon == "SWING" and weekend_atr is not None:
                 tighter_sl = self._compute_weekend_sl(state, close, weekend_atr)
                 if tighter_sl is not None:
-                    old_sl = state.stop_price
+                    old_sl = _bot_stop(state)
                     tighter_sl = self._round_price(state.symbol_id, tighter_sl)
                     # Før T1 må TP følge med: megleren fjerner take-profit
                     # når amenden bare har SL (se `_tp_for_sl_amend`).
@@ -317,6 +317,9 @@ class ExitEngine:
                         position_id=state.position_id,
                         stop_loss=tighter_sl,
                         take_profit=keep_tp,
+                        # Resten etter T1 går med trailing. Uten feltet slår
+                        # megleren den av.
+                        trailing_stop_loss=True if state.trail_active else None,
                     )
                     if sent is None:
                         # Kallet gikk ikke ut (kontoen ikke innlogget). Da
@@ -598,15 +601,18 @@ class ExitEngine:
         """Returnerer strammere weekend-SL (mult×ATR fra nåpris), eller None
         hvis ny SL ikke er strammere enn nåværende. `atr` skal være i
         samme enhet som posisjonens SL-geometri (ATR(D1) for SWING).
+        Nåværende er stoppen megleren har: etter T1 er det trailen, som kan
+        stå strammere enn `stop_price`.
         Portert fra `trading_bot.py:_compute_weekend_sl` (1762-1773)."""
         if not atr:
             return None
         mult = self._config.weekend.sl_atr_mult
+        current = _bot_stop(state)
         if state.direction == "sell":
             new_sl = close + mult * atr
-            return round(new_sl, 5) if new_sl < state.stop_price else None
+            return round(new_sl, 5) if new_sl < current else None
         new_sl = close - mult * atr
-        return round(new_sl, 5) if new_sl > state.stop_price else None
+        return round(new_sl, 5) if new_sl > current else None
 
     def _compute_progress(self, state: TradeState, close: float) -> float:
         """Fremgang mot T1: 0.0=entry, 1.0=T1-nådd, negativ=mot SL.

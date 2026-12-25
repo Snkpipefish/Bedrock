@@ -1009,3 +1009,63 @@ def test_makro_partial_sale_counts_after_restart(bot: Bot, restart_first: bool) 
     pnl = fresh.line()["pnl"]
     assert pnl["pnl_usd"] == pytest.approx(fresh.broker.result)
     assert pnl["pnl_real"] is True
+
+
+# ─────────────────────────────────────────────────────────────
+# Fredag kveld etter T1
+# ─────────────────────────────────────────────────────────────
+
+
+def _friday_evening(bot: Bot) -> None:
+    bot.exit._weekend_action = lambda: {"close_scalp": False, "tighten_sl": True}  # type: ignore[method-assign]
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["uten-omstart", "etter-omstart"])
+def test_weekend_stop_never_moves_the_stop_back_after_t1(bot: Bot, restart: bool) -> None:
+    """Trail-stoppen står nærmere kursen enn helge-stoppen. Forventet: ingen
+    endring sendt fredag kveld flytter stoppen bakover eller slår av
+    trailingen, heller ikke for et øyeblikk."""
+    _take_t1(bot)
+    bot.candle(T1 + 60 * PIP)
+    trail = bot.broker.stop
+    if restart:
+        bot = bot.restart()
+    _friday_evening(bot)
+    before = len(bot.broker.amends)
+
+    bot.candle(T1 + 60 * PIP)
+
+    sent = bot.broker.amends[before:]
+    assert sent
+    assert all(a["stop"] >= trail and a["trailing"] is True for a in sent), sent
+
+
+def test_weekend_stop_that_is_tighter_keeps_the_trailing(bot: Bot) -> None:
+    """Helge-stoppen er strammere enn trailen (stor intradag-ATR). Forventet:
+    den settes, og trailingen hos megler fortsetter."""
+    bot.entry.atr14[SID] = [80 * PIP]
+    _take_t1(bot)
+    _friday_evening(bot)
+    before = len(bot.broker.amends)
+
+    bot.candle(T1 + 60 * PIP)
+
+    weekend = T1 + 60 * PIP - bot.config.weekend.sl_atr_mult * 80 * PIP
+    sent = bot.broker.amends[before:]
+    assert sent[0]["stop"] == pytest.approx(weekend)
+    assert all(a["trailing"] is True for a in sent)
+
+
+def test_weekend_stop_before_t1_is_unchanged(bot: Bot) -> None:
+    """Før T1: strammere stopp med målet på, uten trailing — som før."""
+    bot.buy()
+    _friday_evening(bot)
+
+    bot.candle(ENTRY + 60 * PIP)
+
+    weekend = ENTRY + 60 * PIP - bot.config.weekend.sl_atr_mult * 80 * PIP
+    assert bot.broker.amends[-1] == {
+        "stop": pytest.approx(weekend),
+        "target": pytest.approx(T1),
+        "trailing": None,
+    }
