@@ -12,6 +12,8 @@ justerer. Denne modulen inneholder kun mapping-data.
 
 from __future__ import annotations
 
+from typing import Any
+
 # ─────────────────────────────────────────────────────────────
 # Trading-symbol-mapping: Bedrock-navn → kandidat-tickere hos broker
 # ─────────────────────────────────────────────────────────────
@@ -191,3 +193,13 @@ def get_group_name(instrument: str) -> str:
     krasjer på første ukjente symbol.
     """
     return INSTRUMENT_GROUP.get(instrument, DEFAULT_GROUP)
+
+
+def signal_trail_mult(horizon_config: dict[str, Any] | None, instrument: str) -> float | None:
+    """Trail-avstanden (i ATR) signalet ga for instrumentet, eller None.
+
+    Signalene har én verdi per instrument-gruppe og horisont. Uten den
+    gjelder reserveverdien i `bot.yaml`, som ikke skiller på horisont.
+    """
+    mults = (horizon_config or {}).get("exit_trail_atr_mult") or {}
+    return mults.get(get_group_name(instrument))

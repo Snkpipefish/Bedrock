@@ -1691,6 +1691,7 @@ def test_reused_signal_id_new_position_gets_own_line_and_own_close(
     state = bot.states[0]
     assert state.position_id == 200
     state._real_pnl = -412.50  # type: ignore[attr-defined]
+    state.booked_volume = state.full_volume
     bot.ex._on_server_close(state, 1.0750)
 
     closed = _logged(tmp_path, 200)

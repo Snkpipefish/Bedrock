@@ -461,6 +461,7 @@ def test_position_taken_over_after_a_lost_fill_keeps_what_the_bot_knew(bot: Bot)
         "grade": "A",
         "score": 3.2,
         "max_score": 5.0,
+        "horizon_config": {"use_limit_orders": False, "exit_trail_atr_mult": {"fx": 1.7}},
     }
     bot.entry.signal_data = _batch(signal)
     bot.confirm_sell()
@@ -472,6 +473,7 @@ def test_position_taken_over_after_a_lost_fill_keeps_what_the_bot_knew(bot: Bot)
 
     (state,) = bot.states
     assert state.horizon == "SCALP"
+    assert state.horizon_config == {"exit_trail_atr_mult": {"fx": 1.7}}
     line = bot.line()
     assert line["timestamp"] == ordered_at.strftime("%Y-%m-%d %H:%M timezone.utc")
     sig = line["signal"]

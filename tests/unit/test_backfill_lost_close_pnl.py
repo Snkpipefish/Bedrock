@@ -31,7 +31,6 @@ import sys
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -54,6 +53,7 @@ from twisted.python.failure import Failure
 from bedrock.bot.config import load_bot_config
 from bedrock.bot.ctrader_client import CtraderCredentials
 from bedrock.bot.exit import ExitEngine
+from bedrock.bot.state import TradeState
 
 # scripts/ er ikke et package — last modulen direkte fra fil-stien.
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -641,7 +641,8 @@ def test_infer_pip_sizes_majority_from_logged_pips() -> None:
 @pytest.mark.parametrize("direction", ["buy", "sell"])
 def test_classify_close_matches_bot_classifier(direction: str) -> None:
     """Skriptets klassifisering skal være identisk med botens
-    `_classify_server_close` for alle kombinasjoner av nivåer."""
+    `_classify_server_close` for alle kombinasjoner av nivåer. Bot-trailen er
+    ikke med: den står bare i minnet, så skriptet kan ikke kjenne den."""
     levels = [0.0, 90.0, 95.0, 100.0, 105.0, 110.0]
     bot_classify = cast(Any, ExitEngine)._classify_server_close
     seen: set[str] = set()
@@ -649,8 +650,12 @@ def test_classify_close_matches_bot_classifier(direction: str) -> None:
         for stop in levels:
             for t1 in levels:
                 for price in [*levels, 97.4, 102.6]:
-                    state = SimpleNamespace(
-                        direction=direction, entry_price=entry, stop_price=stop, t1_price=t1
+                    state = TradeState(
+                        signal_id="",
+                        direction=direction,
+                        entry_price=entry,
+                        stop_price=stop,
+                        t1_price=t1,
                     )
                     expected = bot_classify(None, state, price)
                     seen.add(expected)

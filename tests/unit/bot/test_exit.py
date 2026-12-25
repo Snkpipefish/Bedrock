@@ -1312,10 +1312,13 @@ def test_log_reconcile_opened_creates_entry(
         trade_log_path=log_path,
     )
     state = _in_trade_state(full_volume=2000)
+    state.horizon_config = {"exit_trail_atr_mult": {"fx": 3.5}}
     ex._log_reconcile_opened(state)
     data = json.loads(log_path.read_text())
-    assert data["entries"][0]["signal"]["reconciled"] is True
-    assert data["entries"][0]["signal"]["position_id"] == 42
+    signal = data["entries"][0]["signal"]
+    assert signal["reconciled"] is True
+    assert signal["position_id"] == 42
+    assert (signal["volume"], signal["trail_atr_mult"]) == (2000, 3.5)
 
 
 def test_log_reconcile_opened_skips_when_already_present(
@@ -2081,6 +2084,8 @@ def test_on_reconcile_restores_sl_tp_from_signal_log_when_server_has_zero(
                             "t1": 2074.80,
                             "position_id": 16567511,
                             "horizon": "SWING",
+                            "volume": 200,
+                            "trail_atr_mult": 4.0,
                         },
                     }
                 ]
@@ -2128,9 +2133,11 @@ def test_on_reconcile_restores_sl_tp_from_signal_log_when_server_has_zero(
     assert kwargs["position_id"] == 16567511
     assert kwargs["stop_loss"] == 1966.0
     assert kwargs["take_profit"] == 2074.80
+    assert kwargs["trailing_stop_loss"] is None  # før T1
 
     # State skal nå reflektere gjenopprettede verdier
     state = active_states[0]
+    assert state.horizon_config == {"exit_trail_atr_mult": {"platinum": 4.0}}
     assert state.stop_price == 1966.0
     assert state.t1_price == 2074.80
     assert state.t1_hit is False  # Restored TP → ikke trail-only-modus
@@ -2469,6 +2476,7 @@ def test_on_reconcile_restores_tp_when_server_lost_it_but_log_has_t1(
                             "t1": 2074.80,
                             "position_id": 7001,
                             "horizon": "SWING",
+                            "volume": 200,
                         },
                     }
                 ]
@@ -3062,7 +3070,7 @@ def test_log_trade_closed_partial_real_plus_estimate_for_remainder(
     _write_open_log(tmp_path / "signal_log.json", _open_entry("eur-1", 42))
     state = _in_trade_state(position_id=42, full_volume=200_000)
     state.signal_id = "eur-1"
-    state.remaining_volume = 100_000
+    state.remaining_volume = state.booked_volume = 100_000
     state._real_pnl = 5.0  # type: ignore[attr-defined]
     ex._log_trade_closed(state, "TRAIL", 1.0820)
     e = json.loads((tmp_path / "signal_log.json").read_text())["entries"][0]

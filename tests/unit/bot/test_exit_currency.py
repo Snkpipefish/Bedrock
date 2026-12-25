@@ -231,6 +231,7 @@ def test_server_close_real_pnl_keeps_account_currency(
     states.append(state)
     _open_log(tmp_path / "signal_log.json", state)
     state._real_pnl = -130.36  # type: ignore[attr-defined]
+    state.booked_volume = state.full_volume
     ex._on_server_close(state, 1.0700)
     pnl = json.loads((tmp_path / "signal_log.json").read_text())["entries"][0]["pnl"]
     assert pnl["pnl_real"] is True

@@ -52,6 +52,10 @@ class TradeState:
     stop_price: float = 0.0
     full_volume: int = 0  # cents/lots × 100
     remaining_volume: int = 0  # etter T1 / 8-candle halvlukk
+    # Lukket volum boten har beløpet for (dealene i `_real_pnl`). Er det
+    # mindre enn det som faktisk er lukket, skjedde et salg uten at boten
+    # så det (`ExitEngine._leave_result_to_broker`).
+    booked_volume: int = 0
     t1_hit: bool = False  # første halvlukk gjort (T1 eller 8-candle)
     t1_price_reached: bool = False  # T1-målet faktisk nådd (ekte vinner)
     candles_since_entry: int = 0

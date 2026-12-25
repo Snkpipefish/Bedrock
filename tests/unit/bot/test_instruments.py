@@ -18,6 +18,7 @@ from bedrock.bot.instruments import (
     get_group_name,
     looks_like_fx_pair,
     net_usd_direction,
+    signal_trail_mult,
 )
 
 
@@ -98,3 +99,14 @@ def test_fx_usd_direction_covers_all_fx_in_instrument_map() -> None:
     fx_in_map = [s for s in INSTRUMENT_MAP if looks_like_fx_pair(s)]
     missing = set(fx_in_map) - set(FX_USD_DIRECTION)
     assert missing == set(), f"mangler USD-retning: {missing}"
+
+
+def test_signal_trail_mult_uses_the_instruments_own_group() -> None:
+    mults = {"exit_trail_atr_mult": {"fx": 3.5, "gold": 4.0}}
+    assert signal_trail_mult(mults, "EURUSD") == 3.5
+    assert signal_trail_mult(mults, "GOLD") == 4.0
+
+
+def test_signal_trail_mult_without_a_value_leaves_it_to_bot_yaml() -> None:
+    for config in (None, {}, {"exit_trail_atr_mult": None}, {"exit_trail_atr_mult": {"gold": 4.0}}):
+        assert signal_trail_mult(config, "EURUSD") is None

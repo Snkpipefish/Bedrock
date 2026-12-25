@@ -287,6 +287,7 @@ def _write_open_log(path: Path, state: TradeState, *, atr: float) -> None:
                             "t1": state.t1_price,
                             "position_id": state.position_id,
                             "horizon": state.horizon,
+                            "volume": state.full_volume,
                             "atr": atr,
                         },
                     }

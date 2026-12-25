@@ -58,6 +58,7 @@ from bedrock.bot.instruments import (
     INSTRUMENT_GROUP,
     looks_like_fx_pair,
     net_usd_direction,
+    signal_trail_mult,
 )
 from bedrock.bot.safety import SafetyMonitor
 from bedrock.bot.sizing import (
@@ -2290,6 +2291,11 @@ class EntryEngine:
                         state.full_volume,
                         self._client.symbol_info.get(state.symbol_id),
                     ),
+                    # Eksakt volum og trail-avstand: etter en omstart er dette
+                    # det eneste som viser at noe er solgt, og hvor langt unna
+                    # resten skal trailes (`ExitEngine.on_reconcile`).
+                    "volume": state.full_volume,
+                    "trail_atr_mult": signal_trail_mult(state.horizon_config, state.instrument),
                     "risk_pct": getattr(state, "risk_pct_used", None),
                     "horizon": getattr(state, "horizon", "SCALP"),
                     "grade": getattr(state, "grade", None),
