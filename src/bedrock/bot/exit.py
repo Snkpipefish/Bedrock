@@ -177,6 +177,11 @@ class ExitEngine:
         self._orphan_done: set[int] = set()
         self._orphan_failures: dict[int, int] = {}
         self._orphan_pending: tuple[object, _OrphanLookup, datetime] | None = None
+        # Sendte ordre der den ventende staten er fjernet uten at vi vet om
+        # ordren ble fylt (signal-id → staten). Dukker posisjonen opp, tas
+        # den over med ordrens egne verdier. Siste ordre per signal-id
+        # gjelder; ryddes ved fill og ved overtakelse.
+        self._orders_without_state: dict[str, TradeState] = {}
         # [RECONCILE-AVVIK] er logget for (posisjon, felt, megler-verdi).
         self._divergence_logged: set[tuple[int, str, float]] = set()
 
@@ -243,8 +248,8 @@ class ExitEngine:
                         state.stop_price,
                         "sell" if is_sell else "buy",
                     )
-                    self._close_all(state, close, "SL-BREACH")
-                    remove.append(state)
+                    if self._close_all(state, close, "SL-BREACH"):
+                        remove.append(state)
                     continue
 
             # ── P1: Geo-spike ────────────────────────────────
@@ -271,23 +276,23 @@ class ExitEngine:
                         geo_threshold,
                         geo_mult,
                     )
-                    self._close_all(state, close, "GEO-SPIKE")
-                    remove.append(state)
+                    if self._close_all(state, close, "GEO-SPIKE"):
+                        remove.append(state)
                     continue
 
             # ── P2: Kill-switch ──────────────────────────────
             if state.kill_switch:
                 log.warning("[KILL] %s — stenger.", state.signal_id)
-                self._close_all(state, close, "KILL")
-                remove.append(state)
+                if self._close_all(state, close, "KILL"):
+                    remove.append(state)
                 continue
 
             # ── P2.5: Weekend-gate ───────────────────────────
             weekend = self._weekend_action()
             if weekend["close_scalp"] and horizon == "SCALP":
                 log.info("[WEEKEND] %s SCALP — stenger før helg.", state.signal_id)
-                self._close_all(state, close, "WEEKEND-CLOSE")
-                remove.append(state)
+                if self._close_all(state, close, "WEEKEND-CLOSE"):
+                    remove.append(state)
                 continue
             # MAKRO ekskludert: skal tåle volatilitet over flere helger;
             # geo-spike-gaten håndterer ekte krise-gap mandag morgen.
@@ -301,7 +306,6 @@ class ExitEngine:
                 if tighter_sl is not None:
                     old_sl = state.stop_price
                     tighter_sl = self._round_price(state.symbol_id, tighter_sl)
-                    state.stop_price = tighter_sl
                     # Før T1 må TP følge med: megleren fjerner take-profit
                     # når amenden bare har SL (se `_tp_for_sl_amend`).
                     keep_tp = self._tp_for_sl_amend(state, close)
@@ -311,21 +315,19 @@ class ExitEngine:
                         take_profit=keep_tp,
                     )
                     if sent is None:
-                        # `amend_sl_tp` gir None når kallet ikke gikk ut
-                        # (klienten er ikke klar / kontoen ikke innlogget).
-                        # Helge-amenden sendes bare én gang, så si fra.
+                        # Kallet gikk ikke ut (kontoen ikke innlogget). Da
+                        # står `stop_price` også: helge-stoppen skal stå hos
+                        # megler gjennom helgen, og neste candle prøver igjen
+                        # bare så lenge boten vet at den ikke er flyttet.
                         log.warning(
-                            "[WEEKEND] %s helge-stopp IKKE sendt til megler: "
-                            "%.5f → %.5f (%.1f×ATR(D1)=%.5f). Megleren har "
-                            "fortsatt den gamle stoppen; boten stenger selv "
-                            "hvis en candle lukker forbi den nye.",
+                            "[WEEKEND] %s helge-stopp %.5f ble IKKE sendt til megler. "
+                            "Stoppen er fortsatt %.5f; prøver igjen ved neste candle.",
                             state.signal_id,
-                            old_sl,
                             tighter_sl,
-                            self._config.weekend.sl_atr_mult,
-                            weekend_atr,
+                            old_sl,
                         )
                     else:
+                        state.stop_price = tighter_sl
                         log.info(
                             "[WEEKEND] %s SL strammet: %.5f → %.5f (%.1f×ATR(D1)=%.5f), %s",
                             state.signal_id,
@@ -364,7 +366,18 @@ class ExitEngine:
                     close_vol, remaining = self._calc_close_volume(state, t1_close_pct)
                     forced_full = remaining == 0
                     pnl_vol = close_vol
-                    self._client.close_position(position_id=state.position_id, volume=close_vol)
+                    sent = self._client.close_position(
+                        position_id=state.position_id, volume=close_vol
+                    )
+                    if sent is None:
+                        # Ikke sendt = ikke solgt. Uten dette ville boten regnet
+                        # T1 som tatt og aldri solgt halvparten.
+                        log.warning(
+                            "[T1] %s — T1 nådd, men delsalget ble IKKE sendt til megler. "
+                            "Prøver igjen ved neste candle.",
+                            state.signal_id,
+                        )
+                        continue
                     state.remaining_volume = remaining
                     self._set_break_even(state, symbol_id)
                     state.t1_price_reached = True
@@ -406,8 +419,8 @@ class ExitEngine:
                             close,
                             state.trail_level,
                         )
-                        self._close_all(state, close, "TRAIL")
-                        remove.append(state)
+                        if self._close_all(state, close, "TRAIL"):
+                            remove.append(state)
                         continue
 
             # ── P3.6: Give-back beskyttelse (pre-T1) ──────────
@@ -423,8 +436,8 @@ class ExitEngine:
                         state.peak_progress * 100,
                         progress * 100,
                     )
-                    self._close_all(state, close, "GIVE-BACK")
-                    remove.append(state)
+                    if self._close_all(state, close, "GIVE-BACK"):
+                        remove.append(state)
                     continue
 
             # ── P4: EMA9-kryss (post-T1) ──────────────────────
@@ -445,8 +458,8 @@ class ExitEngine:
                 ema_crossed = close > ema_c if is_sell else close < ema_c
                 if ema_crossed:
                     log.info("[EMA9 KRYSS] %s — stenger rest.", state.signal_id)
-                    self._close_all(state, close, "EMA9")
-                    remove.append(state)
+                    if self._close_all(state, close, "EMA9"):
+                        remove.append(state)
                     continue
 
             # ── P5a: Timeout ──────────────────────────────────
@@ -480,8 +493,8 @@ class ExitEngine:
                         state.signal_id,
                         progress * 100,
                     )
-                    self._close_all(state, close, "8-CANDLE-MARGINAL")
-                    remove.append(state)
+                    if self._close_all(state, close, "8-CANDLE-MARGINAL"):
+                        remove.append(state)
                     continue
                 else:
                     log.info(
@@ -489,16 +502,16 @@ class ExitEngine:
                         state.signal_id,
                         progress * 100,
                     )
-                    self._close_all(state, close, "8-CANDLE-LOSS")
-                    remove.append(state)
+                    if self._close_all(state, close, "8-CANDLE-LOSS"):
+                        remove.append(state)
                     continue
 
             # ── P5b: Hard close ───────────────────────────────
             # SWING+MAKRO unntatt fra hard close også. Kun SCALP.
             if not is_long_horizon and state.candles_since_entry >= exp * 2:
                 log.info("[16-CANDLE] %s — hard close.", state.signal_id)
-                self._close_all(state, close, "16-CANDLE")
-                remove.append(state)
+                if self._close_all(state, close, "16-CANDLE"):
+                    remove.append(state)
                 continue
 
         for s in remove:
@@ -770,13 +783,29 @@ class ExitEngine:
         trail_atr_map = hcfg.get("exit_trail_atr_mult", {}) or {}
         return trail_atr_map.get(instr_group, rules.get("trail_atr_multiplier", gp.trail_atr))
 
-    def _close_all(self, state: TradeState, close_price: float, reason: str) -> None:
-        """Lukk hele resten av posisjonen og logg. position_id må være satt."""
+    def _close_all(self, state: TradeState, close_price: float, reason: str) -> bool:
+        """Lukk hele resten av posisjonen og logg.
+
+        Returnerer False når lukkingen ikke gikk ut (klienten gir None når
+        kontoen ikke er innlogget). Posisjonen står da åpen hos megler:
+        ingenting føres som lukket, kalleren beholder staten, og neste
+        candle vurderer den på nytt.
+        """
         if state.position_id is not None:
-            self._client.close_position(
+            sent = self._client.close_position(
                 position_id=state.position_id, volume=state.remaining_volume
             )
+            if sent is None:
+                log.warning(
+                    "[LUKKING] %s pos #%s — lukking (%s) ble IKKE sendt til megler. "
+                    "Posisjonen styres videre; prøver igjen ved neste candle.",
+                    state.signal_id,
+                    state.position_id,
+                    reason,
+                )
+                return False
         self._log_trade_closed(state, reason, close_price)
+        return True
 
     # ─────────────────────────────────────────────────────────
     # PnL-beregning (estimert, overskrives av cTrader-deal hvis mulig)
@@ -1131,7 +1160,9 @@ class ExitEngine:
         (INVALID_REQUEST e.l.) og posisjonen lå ubeskyttet på server.
         """
         sig = self._lookup_signal_log_entry(signal_id=signal_id, position_id=position_id)
-        if sig is None:
+        if sig is None or not _same_position(sig, position_id):
+            # Nivåene til en ANNEN posisjon med samme signal-id er verre enn
+            # ingen: de kan ligge på feil side av kursen og stenge handelen.
             return None
         stop_raw = sig.get("stop")
         if stop_raw is None:
@@ -1149,7 +1180,9 @@ class ExitEngine:
             t1 = 0.0
         return (stop, t1)
 
-    def _restore_reconciled_levels(self, state: TradeState) -> None:
+    def _restore_reconciled_levels(
+        self, state: TradeState, *, sent: TradeState | None = None
+    ) -> None:
         """Hvis reconcile fant SL=0 på server, prøv å gjenopprette SL/TP
         fra signal_log.json og send amend til cTrader. Trygt å kalle
         for alle reconciled states — no-op hvis SL allerede satt.
@@ -1162,8 +1195,14 @@ class ExitEngine:
             return  # SL satt fra reconcile — ingenting å gjøre
         if state.position_id is None or state.symbol_id is None:
             return
-        levels = self._lookup_reconcile_levels(
-            signal_id=state.signal_id, position_id=state.position_id
+        # `sent` er vår egen ordre uten fill-melding: loggen har ingen linje
+        # for den, og ville svart med nivåene til en tidligere handel.
+        levels = (
+            (sent.stop_price, sent.t1_price)
+            if sent is not None and sent.stop_price > 0
+            else self._lookup_reconcile_levels(
+                signal_id=state.signal_id, position_id=state.position_id
+            )
         )
         if levels is None:
             log.warning(
@@ -1177,10 +1216,14 @@ class ExitEngine:
         sl_rounded = self._round_price(state.symbol_id, stop)
         tp_arg = self._round_price(state.symbol_id, t1) if t1 > 0 else None
         try:
+            # MAKRO trailes av megler. En amend uten feltet slår trailingen av
+            # (samme grunn som ved fill, se `on_execution`).
+            is_makro = (state.horizon or "").upper() == "MAKRO"
             self._client.amend_sl_tp(
                 position_id=state.position_id,
                 stop_loss=sl_rounded,
                 take_profit=tp_arg,
+                trailing_stop_loss=True if is_makro else None,
             )
         except Exception as exc:
             log.warning(
@@ -1204,7 +1247,13 @@ class ExitEngine:
             f"{tp_arg:.5f}" if tp_arg else "ukjent",
         )
 
-    def _log_reconcile_opened(self, state: TradeState, *, horizon_known: bool = False) -> None:
+    def _log_reconcile_opened(
+        self,
+        state: TradeState,
+        *,
+        horizon_known: bool = False,
+        sent: TradeState | None = None,
+    ) -> None:
         """Legg til RECONCILE-state i signal_log hvis ikke allerede der.
         Portert fra `trading_bot.py:_log_reconcile_opened` (1847-1884).
 
@@ -1217,6 +1266,10 @@ class ExitEngine:
 
         `horizon_known`: statens horisont er lest fra loggen (ikke
         SWING-defaulten). Bare da skrives den på den nye linja.
+
+        `sent`: den ventende staten for ordren, når det var fill-meldingen
+        som gikk tapt. Linja får da det en vanlig åpning ville fått
+        (ordretid, T1, risiko, grade og score).
         """
         try:
             if self._trade_log_path.exists():
@@ -1267,6 +1320,19 @@ class ExitEngine:
                     "reconciled": True,
                 },
             }
+            if sent is not None:
+                if sent.order_sent_at is not None:
+                    entry["timestamp"] = sent.order_sent_at.strftime(_LOG_TS_FORMAT)
+                entry["signal"].update(
+                    {
+                        "t1": round(sent.t1_price, 5) if sent.t1_price else None,
+                        "risk_pct": sent.risk_pct_used,
+                        "grade": sent.grade,
+                        "score": sent.score,
+                        "max_score": sent.max_score,
+                        "atr": round(sent.atr_d1, 6) if sent.atr_d1 else None,
+                    }
+                )
             data["entries"] = [entry, *data.get("entries", [])]
             # Pyright smal-typer data-verdi til list[Unknown] etter forrige
             # tilordning; reell type er dict[str, Any] (json-blob).
@@ -1517,10 +1583,15 @@ class ExitEngine:
         sig_id = label[3:]
         state = next((s for s in self._active_states if s.signal_id == sig_id), None)
         if state is None:
+            self._take_over_unmatched_fill(event, pos, sig_id)
             return
         if state.phase == TradePhase.IN_TRADE:
+            if state.position_id != pos.positionId:
+                # Ikke et duplikat: en ny posisjon på samme signal-id.
+                self._take_over_unmatched_fill(event, pos, sig_id)
             return  # duplikat-event
 
+        self._orders_without_state.pop(sig_id, None)
         state.position_id = pos.positionId
         state.phase = TradePhase.IN_TRADE
         # M1: Bruk faktisk filled volume (kan være < full_volume ved partial)
@@ -1683,6 +1754,10 @@ class ExitEngine:
                 log.warning("[ORDRE FEIL] Fjerner stuck state: %s", s.signal_id)
                 if s in self._active_states:
                     self._active_states.remove(s)
+                if s.order_sent:
+                    # Feilen kan gjelde en annen ordre. Blir denne fylt
+                    # likevel, skal posisjonen få sine egne verdier.
+                    self._orders_without_state[s.signal_id] = s
 
     def _prune_states_missing_at_broker(self, res: Any) -> None:
         """Fjern IN_TRADE-states hvis posisjon ikke finnes i reconcile-svaret.
@@ -1724,6 +1799,94 @@ class ExitEngine:
                 if state in self._active_states:
                     self._active_states.remove(state)
             self._request_lost_close_deals(state)
+
+    def _release_unanswered_orders(self, res: Any) -> None:
+        """Fjern ventende states der ordren er sendt, men svaret aldri kom.
+
+        En MARKET-ordre reserverer plassen (`order_sent`) til fill eller
+        avslag kommer. Faller forbindelsen i sekundet etter sending, kommer
+        ingen av delene, og staten ville sperret instrumentet og talt i
+        gruppe- og totaltakene til neste restart. Reconcile-svaret er fasit:
+
+        - Megler HAR posisjonen: `on_reconcile` tar den over nå, så den
+          ventende staten må bort med en gang, uansett alder. Ellers styrer
+          to states samme posisjon, og T1 selges to ganger.
+        - Megler har den ikke: ordren ble aldri utført (eller er alt lukket).
+          Er den yngre enn `entry_guard.unanswered_order_sec`, kan svaret
+          være underveis, og staten røres ikke.
+
+        LIMIT-ordre (`order_id` satt) røres aldri; de venter på fill med
+        vilje. De fjernede statene huskes (`_orders_without_state`): de vet
+        mer om handelen enn loggen, som ikke har noen linje for den ennå.
+        """
+        try:
+            limit = timedelta(seconds=self._config.entry_guard.unanswered_order_sec)
+            now = datetime.now(timezone.utc)
+            managed = {s.position_id for s in self._active_states if s.position_id is not None}
+            filled = {
+                pos.tradeData.label[3:]
+                for pos in res.position
+                if pos.positionId not in managed
+                and pos.HasField("tradeData")
+                and pos.tradeData.label.startswith("SE-")
+            }
+            with self._lock:
+                stuck = [
+                    s
+                    for s in self._active_states
+                    if s.phase == TradePhase.AWAITING_CONFIRMATION
+                    and s.order_sent
+                    and s.order_id is None
+                    and s.order_sent_at is not None
+                    and (s.signal_id in filled or now - s.order_sent_at >= limit)
+                ]
+                for state in stuck:
+                    self._active_states.remove(state)
+                    self._orders_without_state[state.signal_id] = state
+            for state in stuck:
+                log.warning(
+                    "[ORDRE UTEN SVAR] %s [%s] %s %s — sendt %s, men verken fill eller avslag "
+                    "kom. %s Plassen er frigjort.",
+                    state.signal_id,
+                    state.horizon,
+                    state.instrument,
+                    state.direction,
+                    state.order_sent_at.strftime("%Y-%m-%d %H:%M:%S UTC")
+                    if state.order_sent_at
+                    else "?",
+                    "Megler har posisjonen; den tas over under."
+                    if state.signal_id in filled
+                    else "Megler har ingen posisjon for den: aldri utført, eller fylt og "
+                    "lukket under bruddet (sjekk historikken i cTrader).",
+                )
+        except Exception as exc:
+            log.warning("[ORDRE UTEN SVAR] opprydding feilet: %s", exc)
+
+    def _take_over_unmatched_fill(self, event: Any, pos: Any, sig_id: str) -> None:
+        """En av våre ordre ble fylt, men ingen state venter på den.
+
+        Staten kan være fjernet mens fill-meldingen var underveis (ordre uten
+        svar, eller opprydding etter en ordrefeil på et annet instrument).
+        Posisjonen ville da stått uten styring og uten linje i loggen til
+        neste periodiske reconcile, inntil 15 min. Be om en nå.
+        """
+        try:
+            if (
+                not event.HasField("deal")
+                or event.deal.HasField("closePositionDetail") is not False
+            ):
+                return  # lukking, eller en hendelse uten handel
+            if any(s.position_id == pos.positionId for s in self._active_states):
+                return
+            log.warning(
+                "[UTFØRT] %s — posisjon #%s ble åpnet, men boten har ingen ventende ordre for "
+                "den. Ber om avstemming så den tas over.",
+                sig_id,
+                pos.positionId,
+            )
+            self._client.send_reconcile()
+        except Exception as exc:
+            log.warning("[UTFØRT] %s — håndtering av umatchet fill feilet: %s", sig_id, exc)
 
     # ─────────────────────────────────────────────────────────
     # Lost-close: ekte deal-tall fra cTrader
@@ -2395,11 +2558,13 @@ class ExitEngine:
         Portert fra `trading_bot.py:_on_reconcile` (2235-2298).
 
         Kalles også periodisk. Rekkefølge: fjern states uten megler-
-        posisjon (lost-close), ta over posisjoner boten ikke styrer, og
-        til slutt bokfør logg-linjer megleren lukket mens prosessen var
-        nede (`_book_orphan_log_entries`)."""
+        posisjon (lost-close), frigjør ordre som aldri fikk svar, ta over
+        posisjoner boten ikke styrer, og til slutt bokfør logg-linjer
+        megleren lukket mens prosessen var nede
+        (`_book_orphan_log_entries`)."""
         log.info("[RECONCILE] %d åpne posisjoner funnet.", len(res.position))
         self._prune_states_missing_at_broker(res)
+        self._release_unanswered_orders(res)
         for pos in res.position:
             label = pos.tradeData.label if pos.HasField("tradeData") else ""
             log.info("  → #%s %s", pos.positionId, label)
@@ -2432,6 +2597,17 @@ class ExitEngine:
             # (state.py:65), som blant annet betyr at MAKRO-posisjoner
             # mister sin trailing-from-entry-policy (entry.py:752–765).
             sig_log = self._lookup_signal_log_entry(signal_id=label[3:], position_id=pos.positionId)
+            # Ordren er vår, men fill-meldingen nådde aldri en ventende state.
+            # Da har loggen ingen linje for posisjonen, og oppslaget over
+            # faller tilbake på en tidligere handel med samme signal-id.
+            # Staten som ble fjernet har de riktige verdiene. Finnes den ikke
+            # (omstart), gjelder horisonten fortsatt — signal-id er fast per
+            # horisont — men T1 hører til den gamle handelen.
+            sent = self._orders_without_state.pop(label[3:], None)
+            if sent is not None:
+                sig_log = {"horizon": sent.horizon, "t1": sent.t1_price, "atr": sent.atr_d1}
+            elif sig_log is not None and not _same_position(sig_log, pos.positionId):
+                sig_log = {**sig_log, "t1": None}
             horizon_known = bool(sig_log and sig_log.get("horizon"))
             log_horizon = (sig_log.get("horizon") if sig_log else None) or "SWING"
             log_horizon = str(log_horizon).upper()
@@ -2505,7 +2681,7 @@ class ExitEngine:
             # ubeskyttet — vi skal aldri slette eksisterende SL ved restart,
             # men vi må SETTE en hvis serveren mangler den.
             if state.stop_price <= 0:
-                self._restore_reconciled_levels(state)
+                self._restore_reconciled_levels(state, sent=sent)
 
             # Gjenopprett TP når server-TP er borte men signal_log har
             # original t1 > 0 (typisk SCALP/SWING der TP-amend feilet).
@@ -2563,7 +2739,7 @@ class ExitEngine:
             if is_long_horizon:
                 state.expiry_candles = 9999
 
-            self._log_reconcile_opened(state, horizon_known=horizon_known)
+            self._log_reconcile_opened(state, horizon_known=horizon_known, sent=sent)
 
         self._book_orphan_log_entries(res)
 
@@ -2608,6 +2784,13 @@ def _line_position_id(entry: Any) -> int | None:
     if isinstance(position_id, bool) or not isinstance(position_id, int):
         return None
     return position_id
+
+
+def _same_position(sig: dict[str, Any], position_id: int) -> bool:
+    """Gjelder logg-linjas signal denne posisjonen? Linjer uten position_id
+    (eldre, eller ikke logget ved åpning) godtas på signal-id alene."""
+    logged = sig.get("position_id")
+    return logged is None or logged == position_id
 
 
 def _deal_volumes(deals: list[Any]) -> tuple[int, int]:

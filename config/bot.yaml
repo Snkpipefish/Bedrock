@@ -153,12 +153,19 @@ reloadable:
   #       intervaller). SWING står på megler-SL/TP og er ikke avhengig av at
   #       boten er våken; SCALP-reglene (8-candle) krever våken bot, og
   #       PC-en er ofte av.
+  #   unanswered_order_sec: en sendt MARKET-ordre som verken er fylt eller
+  #     avvist etter så mange sekunder, regnes som ubesvart ved neste
+  #     avstemming mot megler, og plassen den holdt frigjøres. Skjer når
+  #     forbindelsen faller i sekundet etter sending. Fill kommer normalt
+  #     innen 1–2 s, og første avstemming etter et brudd etter 20–35 s.
+  #     Har megler posisjonen, tas den over uansett alder.
   entry_guard:
     min_sl_distance_frac: 0.6
     max_sl_distance_frac: 1.5
     check_rr_at_fill: true
     max_same_direction_per_instrument: 1
     same_direction_priority: [SWING, SCALP, MAKRO]
+    unanswered_order_sec: 15
 
   # Per-horisont minimum R:R-gate. Synkronisert med generator-floors
   # (SetupConfig.min_rr_scalp=1.5, min_rr_swing=2.5) så bot ikke slipper

@@ -80,6 +80,9 @@ class TradeState:
     # `order_id` slik at MARKET-states beholder order_id=None og
     # fill-håndteringen kan skille LIMIT (SL/TP på ordren) fra MARKET.
     order_sent: bool = False
+    # Når plassen ble reservert (UTC). Reconcile bruker den til å frigjøre
+    # ordre som aldri fikk svar (`ExitEngine._release_unanswered_orders`).
+    order_sent_at: datetime | None = None
     order_id: int | None = None  # for limit orders (-1 = sendt, venter orderId)
     lots_used: float | None = None  # ønsket lot-størrelse ved entry (før stepVolume)
     risk_pct_used: float | None = None  # risk-% tier brukt (0.25/0.5/1.0)

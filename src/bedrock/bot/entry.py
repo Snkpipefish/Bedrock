@@ -277,7 +277,9 @@ class EntryEngine:
         - LIMIT med real orderId (`order_id > 0`): kanselleres på server
           og fjernes. Placeholder -1 (sendt, ikke akseptert ennå) og
           MARKET-in-flight (`order_sent=True`, order_id None) røres ikke
-          — de får fill/reject-event som rydder.
+          — de får fill/reject-event som rydder. Kommer det aldri noe svar
+          (forbindelsen falt), rydder neste reconcile
+          (`ExitEngine._release_unanswered_orders`).
         """
         if not fresh_signals:
             return
@@ -1708,6 +1710,7 @@ class EntryEngine:
         # teller staten i samme-retning-sjekken og tellevaktene, så
         # ENHVER vei ut uten sendt ordre må frigjøre plassen.
         state.order_sent = True
+        state.order_sent_at = datetime.now(timezone.utc)
         try:
             self._gate_size_and_send(sig, state, candle)
         except Exception:
@@ -2166,7 +2169,15 @@ class EntryEngine:
             risk_pct,
         )
 
-        self._client.send_new_order(**order_kwargs)
+        if self._client.send_new_order(**order_kwargs) is None:
+            # Klienten gir None når kontoen ikke er innlogget. Ingen ordre
+            # er ute, så plassen skal ikke stå reservert; ligger kursen
+            # fortsatt i sonen, åpner neste candle et nytt vindu.
+            log.warning(
+                "[ORDRE] %s — ble IKKE sendt til megler. Fjerner state og frigjør plassen.",
+                sig["id"],
+            )
+            self._remove_state(state)
 
     # ─────────────────────────────────────────────────────────
     # Helpers: remove_state + trade-logging
@@ -2175,6 +2186,7 @@ class EntryEngine:
     def _remove_state(self, state: TradeState) -> None:
         """Fjern state fra active_states hvis den finnes. Trygt å kalle flere ganger."""
         state.order_sent = False
+        state.order_sent_at = None
         try:
             self._active_states.remove(state)
         except ValueError:

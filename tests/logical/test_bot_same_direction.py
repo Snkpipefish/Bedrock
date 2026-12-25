@@ -427,7 +427,7 @@ def test_unexpected_error_in_first_leg_does_not_stop_the_candle_round(
     kjører for candlen. Før gikk feilen rett ut av candle-løkka."""
     states: list[TradeState] = []
     client = _client("SPX500")
-    client.send_new_order.side_effect = [ValueError("Value out of range"), None]
+    client.send_new_order.side_effect = [ValueError("Value out of range"), MagicMock()]
     eng = _engine(client, config, states, tmp_path)
     eng.signal_data = _batch(
         _sig("SPX500", "SCALP", group="indices"), _sig("SPX500", "SWING", group="indices")

@@ -249,6 +249,12 @@ class EntryGuardConfig(BaseModel):
       bekreftes på samme candle. Horisonter som ikke står her behandles
       sist, i feed-rekkefølge (tom liste = feed-rekkefølge).
       Begrunnelsen for rekkefølgen står i `config/bot.yaml`.
+    - unanswered_order_sec: en sendt MARKET-ordre uten fill eller avslag
+      etter så lang tid regnes som ubesvart når neste reconcile kommer,
+      og plassen frigjøres. Fill kommer normalt innen 1–2 s. Første
+      reconcile etter et brudd kommer etter 20–35 s, så verdien må ligge
+      under det for at plassen skal frigjøres da og ikke 15 min senere.
+      Viser svaret at megler HAR posisjonen, har alderen ingen betydning.
     """
 
     min_sl_distance_frac: float = 0.6
@@ -256,6 +262,7 @@ class EntryGuardConfig(BaseModel):
     check_rr_at_fill: bool = True
     max_same_direction_per_instrument: int = 1
     same_direction_priority: list[str] = Field(default_factory=lambda: ["SWING", "SCALP", "MAKRO"])
+    unanswered_order_sec: int = Field(default=15, ge=10)
 
     model_config = ConfigDict(extra="forbid")
 

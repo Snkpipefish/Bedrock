@@ -693,7 +693,7 @@ def test_unexpected_error_after_reservation_frees_the_slot(
     kaster) skal ikke velte candle-løkka og ikke etterlate en state med
     `order_sent=True`. Neste ben skal kunne sendes."""
     client = _client("EURUSD")
-    client.send_new_order.side_effect = [RuntimeError("socket borte"), None]
+    client.send_new_order.side_effect = [RuntimeError("socket borte"), MagicMock()]
     swing, scalp = _sig("EURUSD", "SWING"), _sig("EURUSD", "SCALP")
     swing_state, scalp_state = _awaiting(swing), _awaiting(scalp)
     states = [swing_state, scalp_state]

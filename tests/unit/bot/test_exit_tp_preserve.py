@@ -423,8 +423,9 @@ def test_weekend_amend_not_sent_is_logged_as_warning(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """`amend_sl_tp` svarer None når kallet ikke gikk ut (klienten er ikke
-    klar eller kontoen er ikke innlogget). Helge-amenden sendes bare én
-    gang, så journalen skal da ikke si «SL strammet»."""
+    klar eller kontoen er ikke innlogget). Journalen skal da ikke si «SL
+    strammet», og boten skal huske den gamle stoppen så neste candle
+    prøver igjen."""
     _friday(monkeypatch, 19)
     client = _client_stub(instrument="GBPUSD", digits=5)
     client.amend_sl_tp.return_value = None
@@ -455,6 +456,7 @@ def test_weekend_amend_not_sent_is_logged_as_warning(
     # Linja skal si hva megleren fortsatt har og hva boten prøvde å sette.
     assert "1.31823" in message
     assert "1.30446" in message
+    assert state.stop_price == 1.31823
 
 
 # ─────────────────────────────────────────────────────────────

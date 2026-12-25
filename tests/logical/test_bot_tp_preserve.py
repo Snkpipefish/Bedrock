@@ -101,11 +101,12 @@ class FakeBroker:
         self.amend_count += 1
         return _Sent()
 
-    def close_position(self, *, position_id: int, volume: int) -> None:
+    def close_position(self, *, position_id: int, volume: int) -> _Sent:
         pos = self.positions[position_id]
         pos.volume -= volume
         if pos.volume <= 0:
             del self.positions[position_id]
+        return _Sent()
 
     def reconcile_response(self) -> MagicMock:
         """ProtoOAReconcileRes slik `ExitEngine.on_reconcile` leser den."""
