@@ -2,6 +2,87 @@
 
 ## Session log (most recent first)
 
+### 2026-12-25 (b) — omstart etter T1 rettet: resten selges ikke på nytt
+
+**Hva:** Operatør godkjente («Ja, rett den»). Hull 2 og 3 fra økten under
+er lukket. Rettingen er på main, men **boten som går nå (startet
+11:11:23) har gammel kode** til den startes på nytt. Den tar ny kode av
+seg selv neste gang maskinen slås på.
+
+**Commits:**
+- `ead29ed` T1-salget merkes på posisjonens linje i `signal_log.json` når
+  ordren er sendt (`t1_sale`: volumet som skal være igjen, og stoppen
+  resten skal ha). Hvert delsalg føres der med meglerens beløp
+  (`partial_closes`), og linja får `volume` og `trail_atr_mult`. Ved
+  omstart: er T1 solgt, går resten videre med trailing, uten mål, med
+  samme avstand og med break-even som gulv (`[RECONCILE-T1]`).
+  Resultatet er summen av alle salgene, og «win» når summen er positiv,
+  også når stoppen tok resten. Mangler boten et beløp, står linja åpen,
+  og `[ORPHAN-CLOSE]` fører den med meglerens tall. Går ikke det, føres
+  det boten vet, så tapet teller i daglig tap. Har megleren mindre volum
+  igjen enn boten tror, gjelder meglerens tall.
+- `a2caa9a` helge-stoppen sammenlignes med stoppen megleren har, og
+  trailingen følger med etter T1.
+
+**Hvorfor ikke bare «målet mangler = T1 tatt»:** 22. des solgte boten
+halve SILVER #17806440, men målet sto igjen hos megler. Mål kan også
+forsvinne uten at noe er solgt. Derfor sammenlignes merket i loggen med
+volumet megleren har igjen. Unntak: en linje fra før `volume` fantes, der
+avstemmingen kommer før symboldetaljene. Da er volumet ukjent, og et mål
+som mangler leses som T1.
+
+**Kontrollert:** 866 bot-tester og 536 andre (signal-server, web, skript,
+integrasjon) grønne, ruff og pyright rene. 38 av 50 nye tester feiler på
+gammel kode. Fire granskere og fire etterprøvere gikk gjennom rettingen;
+det de fant i den, er rettet, resten står under «Kjente hull».
+Simulator med hele boten, 12 løp: 263 posisjoner, 38 T1-salg, 46 salg for
+hånd, 25 omstarter, 25 tapte svar og 67 avviste stoppendringer. Ingen
+dobbeltsalg, alle beløp som hos megleren (gammel kode: 19 avvik på 194
+posisjoner). Tre fredagskvelder uten avvik. To harde nettløp ga ett kjent
+avvik: en lukking står med estimat når svaret går tapt (hull 1 under
+trinn 2). Tørrkjørt på de fire ekte posisjonene (kopi av loggen, falsk
+megler): tatt over som i dag, ingen kall sendt, loggen urørt.
+
+**Har ikke kostet penger:** journalen fra 9. nov har to delsalg ved T1
+(OIL BRENT #17670201 9. nov og SILVER #17806440 22. des), og ingen
+omstart mens en rest sto åpen. Delsalg er sjeldne fordi målet hos megler
+dekker hele volumet; det tar som regel alt før candlen lukker.
+
+**Kjente hull (ikke rettet, egne oppgaver):**
+1. **Stoppen etter T1 ser ut til å bli avvist når den sendes i samme
+   øyeblikk som T1-salget.** SILVER #17806440 22. des 05:00: halvparten
+   solgt, men stopp og trailing slo aldri inn, og det gamle målet tok
+   resten 05:05. OIL BRENT 9. nov gikk bra. Ikke bevist, for feilsvar ble
+   ikke logget før `bdb15f9`; neste T1-salg viser `[ORDRE FEIL]` eller
+   `[RECONCILE-AVVIK]`. I dag kommer riktig stopp først på neste candle,
+   opptil 15 minutter senere. Har kursen alt passert den da, avvises den
+   igjen, og resten lukkes først candlen etter (sett i simulatoren).
+   Forslag: send den på nytt når salget er bekreftet, og lukk resten hvis
+   kursen alt er forbi.
+2. GOLD #17777623 og US100 #17809583 har linjer fra gammel kode uten
+   `trail_atr_mult`. Etter en omstart trailes de med reserveverdien i
+   `bot.yaml` (gull 3,5 i stedet for 4,0, indekser 2,8 i stedet for 3,5).
+3. Fylles en lukking fra boten i flere deler, føres bare den første, og
+   linja merkes `pnl_real`. Ikke sett i journalen fra 9. nov.
+4. Avviser megleren en lukking fra boten, eller avstemmes det mellom
+   ordren og fyllingen, er linja alt ført som lukket med estimat.
+   Posisjonen tas over på en ny linje, og tapet kan telle to ganger.
+   Ikke sett i journalen.
+5. Et anslått pluss som viser seg å være tap, sperrer ikke nivået før
+   neste omstart (`_patch_log_real_close` mangler kallet
+   `_patch_log_lost_close` har; ca. 3 linjer).
+6. `scripts/analyze_r_multiples.py` kjenner ikke `partial_closes`: en
+   vinner med T1-salg og rest på break-even vises med R nær 0.
+7. Hull 1, 4, 5 og 6 fra økten under står igjen.
+
+**Rapporten** er oppdatert under «Gjennomført 25. desember»: de to
+rettingene er ført opp, og hull 1 står som gjenstående.
+
+**Neste:** hull 1 (stoppen som sendes sammen med T1-salget), så trinn 3
+(candle-close fra siste bid, én bar per sesjon med skyggekjøring). Boten
+må startes på nytt før rettingene gjelder. Åpent fra 21. des: restart av
+`bedrock-server` (sudo).
+
 ### 2026-12-25 — trinn 2 gjennomført: de seks botfeilene rettet, boten restartet
 
 **Hva:** Operatør godkjente trinn 2 («Ja, start trinn 2») og omstart
@@ -53,11 +134,9 @@ samme bokføring av de åtte foreldreløse linjene som backfill-skriptet.
 **Kjente hull (ikke rettet, egne oppgaver):**
 1. Et kall som er sendt, men der svaret går tapt, regnes som utført. En
    slik lukking står med estimat til den rettes med backfill-skriptet.
-2. **Omstart etter T1:** `[RECONCILE-TP]` legger målet på igjen og
-   nullstiller `t1_price_reached`, så halve resten selges én gang til.
-   Lukkes resten mens boten går, mangler delsalget i PnL selv om
-   `pnl_real` er satt. Ikke sett i journalen, men boten restarter ofte.
-3. Helge-stramming etter T1 kan sende en løsere stopp uten trailing.
+2. ~~**Omstart etter T1**~~ — rettet i `ead29ed` (se innlegget over).
+3. ~~Helge-stramming etter T1 kan sende en løsere stopp uten trailing~~ —
+   rettet i `a2caa9a`.
 4. Tapt logg-skriving + omstart samme UTC-dag teller tapet to ganger i
    dagstelleren (forsiktig retning).
 5. `[RECONCILE-TP]` kan få for mange desimaler hvis avstemmingen kommer
@@ -75,9 +154,8 @@ Bot-vakten har ikke gitt falske varsler i jula så langt.
 **Rapporten** har ny seksjon «Gjennomført 25. desember» og status Ferdig
 på de seks trinn 2-radene.
 
-**Neste:** operatør velger mellom T1/omstart-feilen (hull 2 og 3) og
-trinn 3 (candle-close fra siste bid, én bar per sesjon med skyggekjøring).
-Åpent fra 21. des: restart av `bedrock-server`.
+**Neste:** T1/omstart-feilen (hull 2 og 3) ble valgt og er rettet, se
+innlegget over.
 
 ### 2026-12-22 (b) — trinn 1 gjennomført: varselvakt, ekte lukkinger bokført, risiko 0,5 %, kopi og arkiv
 
@@ -1282,15 +1360,17 @@ Verifikasjon: pyright 0/0, ruff clean, **pytest 2929/2929 grønt** (5 min).
   Loggen stemmer med kontoen på øret fra 9. nov. Risiko per handel
   0,5 / 0,25 / 0,125 % (`36d9b30`).
 - **Bot (2026-12-25):** trinn 1 og 2 i tiltakslista er i drift. Boten
-  kjører `1e24f5c`. Skjermvarsel når boten ikke avstemmer
+  kjører `1e24f5c` (startet 11:11:23). `ead29ed` og `a2caa9a` ligger på main og
+  tas i bruk ved neste start. Skjermvarsel når boten ikke avstemmer
   (`bedrock-bot-watch.timer`) eller blir liggende død (`OnFailure`),
   nattlig kopi av handelsloggen til `~/bedrock-backup`, feed-arkiv i
   `data/_meta/feed_archive/`. Neste token-utløp ca. 11. jan 2027 kl. 10:53
   er første ekte prøve av ny innlogging.
 - **Grunnfeil funnet, ikke rettet (trinn 3–5):** flere D1-rader per dag
   (ATR 0,60 av ekte), live-candles close = low, oppetid ca. 30 %. Score og
-  nivåer viser ingen målbar kant på 1–10 dager. I tillegg: omstart etter
-  T1 selger halve resten én gang til. Rapport og tiltaksliste:
+  nivåer viser ingen målbar kant på 1–10 dager. I tillegg: stoppen som
+  sendes i samme øyeblikk som T1-salget, ser ut til å bli avvist. Rapport
+  og tiltaksliste:
   https://claude.ai/artifact/SfrjfjyRhnVBx25RwgMzz3
 - **Drift (2026-12-21):** Comtrade-henteren skrevet om til ett kall per
   måned etter API-endring hos UN (`0291e37`); data til og med aug 2026.
@@ -1867,11 +1947,11 @@ ferdig og 12.6-rebalansering er gjort.
 
 ## Open questions to user
 
-### Session 2026-12-25 — trinn 2
+### Session 2026-12-25 (b) — omstart etter T1
 
-- **Rette T1/omstart-feilen før trinn 3?** Den ligger i samme funksjon som
-  nå er endret, og treffer bare når boten starter på nytt mens en rest
-  etter T1 er åpen. Anbefalt som neste steg.
+- **Rette stoppen som sendes sammen med T1-salget, før boten startes på
+  nytt?** I dag kommer riktig stopp først på neste candle (hull 1 i
+  innlegget). Liten endring i samme funksjon. Anbefalt som neste steg.
 
 ### Session 2026-12-22 — trinn 1
 
