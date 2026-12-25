@@ -319,18 +319,23 @@ def test_message_dispatch_unknown_payload_type_logs(
 
 
 def test_auth_fatal_error_codes_defined() -> None:
-    """Regresjons-vakt: viktige koder må være med."""
+    """Regresjons-vakt: viktige koder må være med.
+
+    2026-12-23: `ACCESS_TOKEN_EXPIRED` byttet med `OA_AUTH_TOKEN_EXPIRED`.
+    Det første navnet finnes ikke i protokollens enum og er fjernet fra
+    lista; det andre er koden megler faktisk sendte 12. des 2026."""
     for code in (
         "CH_CLIENT_AUTH_FAILURE",
         "CH_ACCESS_TOKEN_INVALID",
-        "ACCESS_TOKEN_EXPIRED",
+        "OA_AUTH_TOKEN_EXPIRED",
     ):
         assert code in AUTH_FATAL_ERROR_CODES
 
 
 def test_on_error_res_fatal_code_triggers_exit(client: CtraderClient) -> None:
     err_event = MagicMock()
-    err_event.errorCode = "ACCESS_TOKEN_EXPIRED"
+    # 2026-12-23: var "ACCESS_TOKEN_EXPIRED", som ikke finnes i protokollen.
+    err_event.errorCode = "OA_AUTH_TOKEN_EXPIRED"
     with patch.object(client, "_fatal_exit") as fatal:
         client._on_error_res(err_event)
         fatal.assert_called_once_with(78)
@@ -454,6 +459,9 @@ def test_send_with_client_calls_underlying(client: CtraderClient) -> None:
     fake = MagicMock()
     fake.send.return_value = MagicMock()
     client.client = fake
+    # 2026-12-23: før kontoen er innlogget slipper `send()` bare
+    # innloggings-meldingene gjennom.
+    client._account_authed = True
     msg = MagicMock()
     client.send(msg, timeout=15)
     fake.send.assert_called_once_with(msg, responseTimeoutInSeconds=15)
@@ -463,6 +471,7 @@ def test_send_swallows_exception(client: CtraderClient) -> None:
     fake = MagicMock()
     fake.send.side_effect = RuntimeError("boom")
     client.client = fake
+    client._account_authed = True  # 2026-12-23: ellers stoppes sendingen før biblioteket
     # Skal ikke raise
     result = client.send(MagicMock())
     assert result is None

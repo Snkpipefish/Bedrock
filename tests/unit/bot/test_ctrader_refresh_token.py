@@ -196,12 +196,15 @@ def test_on_error_res_refresh_success_skips_fatal_and_reauths(
 ) -> None:
     c = _client(creds_with_refresh, startup_cfg)
     err = MagicMock()
-    err.errorCode = "ACCESS_TOKEN_EXPIRED"
+    # 2026-12-23: var "ACCESS_TOKEN_EXPIRED" (finnes ikke i protokollen), og
+    # testen ventet bare ny applikasjons-innlogging. Etter token-bytte skal
+    # hele innloggingen gå på nytt (`_relogin`: applikasjon → konto).
+    err.errorCode = "OA_AUTH_TOKEN_EXPIRED"
     with (
         patch("bedrock.bot.ctrader_client.requests.post", return_value=_ok_response()),
         patch("bedrock.bot.ctrader_client.update_secrets_env_var") as upd,
         patch.object(c, "_fatal_exit") as fatal,
-        patch.object(c, "_authenticate_application") as auth,
+        patch.object(c, "_relogin") as auth,
     ):
         c._on_error_res(err)
 
@@ -217,28 +220,43 @@ def test_on_error_res_refresh_success_skips_fatal_and_reauths(
     assert c._refresh_attempted is True
 
 
-def test_on_error_res_refresh_http_failure_falls_back_to_fatal(
+def test_on_error_res_refresh_rejected_reads_disk_once_more_before_fatal(
     creds_with_refresh: CtraderCredentials,
     startup_cfg: StartupOnlyConfig,
 ) -> None:
+    """2026-12-25: et avslag ga FATAL med en gang. Regnbue kan ha fornyet det
+    samme tokenet sekundet før, så boten logger nå inn på nytt og leser disk
+    én gang til. Er disk uendret, kommer FATAL ved neste token-feil — uten et
+    nytt fornyelseskall."""
     c = _client(creds_with_refresh, startup_cfg)
     err = MagicMock()
-    err.errorCode = "ACCESS_TOKEN_EXPIRED"
+    # 2026-12-23: var "ACCESS_TOKEN_EXPIRED", som ikke finnes i protokollen.
+    err.errorCode = "OA_AUTH_TOKEN_EXPIRED"
     bad_resp = MagicMock(spec=["status_code", "json", "text"])
     bad_resp.status_code = 401
     bad_resp.text = "invalid_grant"
     with (
-        patch("bedrock.bot.ctrader_client.requests.post", return_value=bad_resp),
+        patch("bedrock.bot.ctrader_client.requests.post", return_value=bad_resp) as post,
         patch("bedrock.bot.ctrader_client.update_secrets_env_var") as upd,
+        patch(
+            "bedrock.bot.ctrader_client.load_secrets",
+            return_value={"CTRADER_ACCESS_TOKEN": creds_with_refresh.access_token},
+        ) as disk,
         patch.object(c, "_fatal_exit") as fatal,
-        patch.object(c, "_authenticate_application") as auth,
+        patch.object(c, "_relogin") as relogin,
     ):
         c._on_error_res(err)
+        fatal.assert_not_called()
+        relogin.assert_called_once_with()
+        assert c._refresh_attempted is True  # vakten settes også ved feil
+        assert disk.call_count == 1
+
+        c._on_error_res(err)  # tokenet godtas fortsatt ikke
 
     fatal.assert_called_once_with(78)
-    auth.assert_not_called()
+    assert disk.call_count == 2
+    assert post.call_count == 1
     upd.assert_not_called()
-    assert c._refresh_attempted is True  # vakten settes også ved feil
 
 
 def test_on_error_res_double_call_does_not_double_refresh(
@@ -384,7 +402,8 @@ def test_on_error_res_newer_tokens_on_disk_reauths_without_refresh(
         patch("bedrock.bot.ctrader_client.requests.post") as post,
         patch("bedrock.bot.ctrader_client.update_secrets_env_var") as upd,
         patch.object(c, "_fatal_exit") as fatal,
-        patch.object(c, "_authenticate_application") as auth,
+        # 2026-12-23: var `_authenticate_application` — nå full innlogging.
+        patch.object(c, "_relogin") as auth,
     ):
         c._on_error_res(err)
 
@@ -415,7 +434,8 @@ def test_on_error_res_disk_tokens_also_rejected_falls_through_to_refresh(
         patch("bedrock.bot.ctrader_client.requests.post", return_value=_ok_response()) as post,
         patch("bedrock.bot.ctrader_client.update_secrets_env_var"),
         patch.object(c, "_fatal_exit") as fatal,
-        patch.object(c, "_authenticate_application") as auth,
+        # 2026-12-23: var `_authenticate_application` — nå full innlogging.
+        patch.object(c, "_relogin") as auth,
     ):
         c._on_error_res(err)
         c._on_error_res(err)
@@ -441,12 +461,14 @@ def test_on_error_res_same_tokens_on_disk_goes_straight_to_refresh(
     }
     c = _client(creds_with_refresh, startup_cfg)
     err = MagicMock()
-    err.errorCode = "ACCESS_TOKEN_EXPIRED"
+    # 2026-12-23: var "ACCESS_TOKEN_EXPIRED" (finnes ikke i protokollen) og
+    # `_authenticate_application` — nå full innlogging via `_relogin`.
+    err.errorCode = "OA_AUTH_TOKEN_EXPIRED"
     with (
         patch("bedrock.bot.ctrader_client.requests.post", return_value=_ok_response()) as post,
         patch("bedrock.bot.ctrader_client.update_secrets_env_var"),
         patch.object(c, "_fatal_exit") as fatal,
-        patch.object(c, "_authenticate_application") as auth,
+        patch.object(c, "_relogin") as auth,
     ):
         c._on_error_res(err)
 

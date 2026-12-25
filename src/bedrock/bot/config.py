@@ -41,10 +41,21 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class ReconnectConfig(BaseModel):
-    """cTrader reconnect-budsjett (startup_only)."""
+    """cTrader reconnect-budsjett og frister for innlogging (startup_only)."""
 
     window_sec: int = 600
     max_in_window: int = 5
+    # Sekunder en forbindelse får på å få kontoen innlogget før den avbrytes
+    # og boten kobler til på nytt (i samme prosess). Hvert avbrudd teller 1
+    # mot budsjettet over. Med 180 s blir det høyst 3 slike på 600 s, så det
+    # er plass til to andre brudd i samme vindu. Settes den under 90, gir en
+    # megler som tar imot uten å logge inn kontoen exit 79 i løkke.
+    account_auth_timeout_sec: int = Field(default=180, gt=0)
+    # Nødutgang: sekunder uten innlogget konto OG uten livstegn fra
+    # gjenoppkoblingen (ny tilkobling, frakobling eller feilet forsøk) før
+    # boten avslutter med exit 79 og systemd starter den på nytt. Feilede
+    # tilkoblingsforsøk er livstegn, så nett nede utløser den ikke.
+    stall_exit_sec: int = Field(default=120, gt=0)
 
     model_config = ConfigDict(extra="forbid")
 

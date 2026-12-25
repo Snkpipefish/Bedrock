@@ -33,6 +33,21 @@ startup_only:
   reconnect:
     window_sec: 600
     max_in_window: 5
+    # Frist for konto-innlogging etter tilkobling. Har megler ikke godkjent
+    # kontoen innen så mange sekunder (pluss høyst én watchdog-runde på
+    # 30 s), avbrytes forbindelsen og boten kobler til på nytt i samme
+    # prosess. Hvert avbrudd teller 1 mot budsjettet over. Med 180 s blir
+    # det høyst 3 på 600 s, så det er plass til to andre brudd i samme
+    # vindu (helge-vedlikeholdet hos megler gir gjerne begge deler). Under
+    # 90 s gir en megler som tar imot uten å logge inn kontoen exit 79 i
+    # løkke. Vanlig innlogging tar 2–12 s.
+    account_auth_timeout_sec: 180
+    # Nødutgang. Uten innlogget konto og uten livstegn fra gjenoppkoblingen
+    # (ny tilkobling, frakobling eller feilet tilkoblingsforsøk) i så mange
+    # sekunder avslutter boten med exit 79, og systemd starter den på nytt.
+    # Feilede forsøk er livstegn, så nett nede utløser den ikke. En restart
+    # nullstiller tilstand i minnet for åpne posisjoner — siste utvei.
+    stall_exit_sec: 120
 
 reloadable:
   # 3-punkt confirmation (body, wick-rejection, EMA-gradient)

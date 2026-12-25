@@ -26,6 +26,25 @@ Ansvaret:
 - Watchdog + heartbeat
 - Subscribe-spots + live-trendbar + historical-bars-throttling
 
+Forbindelse og innlogging (rettet 2026-12-23 etter gjennomgangen 22. des):
+- Målet er innlogget KONTO, ikke TCP. `_account_authed` er sann fra megler
+  har godkjent konto-innloggingen til forbindelsen faller eller megler melder
+  at sesjonen er lukket (melding 2164/2147). Så lenge den er usann, slipper
+  `send()` bare innloggings-meldingene gjennom.
+- Én vei til ny innlogging, `_relogin()`: forbindelsen AVBRYTES
+  (`abortConnection`, venter ikke på motparten), biblioteket kobler til igjen
+  etter 1,5–2,5 s og den vanlige rekka applikasjon → konto går med tokenene
+  som gjelder da. Brukes ved spot-stillhet, etter token-bytte (refresh eller
+  nyere tokens på disk), ved 2164/2147 og ved feilsvar som betyr «ikke
+  innlogget».
+- Watchdog-runden (hvert 30. s, fra oppstart) har tre tilstander: innlogget
+  → spot-vakt; TCP oppe uten konto-innlogging → avbryt etter
+  `reconnect.account_auth_timeout_sec`; ingen forbindelse og ingen livstegn
+  fra gjenoppkoblingen på `reconnect.stall_exit_sec` → exit 79 (nødutgang).
+  Feilede tilkoblingsforsøk er livstegn, så nett nede gir ingen restart.
+- Hvert feilsvar fra megler logges på WARNING, og forespørsler som ikke får
+  svar logges i stedet for å svelges.
+
 Ikke-ansvar (kommer i senere sessions):
 - Candle-buffere, EMA/ATR — session 43 (`bot/entry.py`)
 - Signal-fetch, price-push — session 42 (`bot/comms.py`)
@@ -62,11 +81,14 @@ from typing import Any
 import requests
 from ctrader_open_api import Client, EndPoints, Protobuf, TcpProtocol
 from ctrader_open_api.messages.OpenApiCommonMessages_pb2 import (
+    ProtoErrorRes,
     ProtoHeartbeatEvent,
 )
 from ctrader_open_api.messages.OpenApiMessages_pb2 import (
     ProtoOAAccountAuthReq,
     ProtoOAAccountAuthRes,
+    ProtoOAAccountDisconnectEvent,
+    ProtoOAAccountsTokenInvalidatedEvent,
     ProtoOAAmendPositionSLTPReq,
     ProtoOAApplicationAuthReq,
     ProtoOAApplicationAuthRes,
@@ -101,7 +123,8 @@ from ctrader_open_api.messages.OpenApiModelMessages_pb2 import (
     ProtoOATradeSide,
     ProtoOATrendbarPeriod,
 )
-from twisted.internet import reactor, task
+from twisted.application.internet import backoffPolicy
+from twisted.internet import defer, reactor, task
 
 from bedrock.bot.config import StartupOnlyConfig
 from bedrock.bot.instruments import (
@@ -121,19 +144,68 @@ M15_PERIOD = ProtoOATrendbarPeriod.Value("M15")
 M5_PERIOD = ProtoOATrendbarPeriod.Value("M5")
 H1_PERIOD = ProtoOATrendbarPeriod.Value("H1")
 
-# cTrader Open API error-koder som indikerer død token / auth-feil.
-# Ved disse skal boten FATAL-exite i stedet for å gå i evig reconnect-loop
+# cTrader Open API-feilkoder som betyr at tokenet (eller app-nøklene) ikke
+# godtas. Ved disse går boten token-stien: nyere tokens fra secrets.env →
+# OAuth-refresh → full innlogging på nytt. Først når det ikke hjelper:
+# FATAL 78 i stedet for evig reconnect-loop.
+#
+# Navnene er lest fra `ProtoOAErrorCode` i den installerte pakka, og en test
+# (test_ctrader_token_relogin.py) feiler hvis et navn ikke finnes der. Fram
+# til 2026-12-23 sto fire navn her som protokollen ikke har
+# (ACCESS_TOKEN_EXPIRED, CH_ACCESS_TOKEN_EXPIRED, CH_ACCOUNT_NOT_AUTHORIZED,
+# NOT_AUTHENTICATED) og som derfor aldri kunne treffe.
 AUTH_FATAL_ERROR_CODES: frozenset[str] = frozenset(
     {
         "CH_CLIENT_AUTH_FAILURE",
         "CH_ACCESS_TOKEN_INVALID",
-        "ACCESS_TOKEN_EXPIRED",
-        "CH_ACCESS_TOKEN_EXPIRED",
         "OA_AUTH_TOKEN_EXPIRED",
-        "CH_ACCOUNT_NOT_AUTHORIZED",
-        "NOT_AUTHENTICATED",
     }
 )
+
+# Feilkoder som betyr «ikke innlogget» uten at tokenet er underkjent. Kommer
+# en av dem mens boten regner kontoen som innlogget, logger den inn på nytt
+# med de samme tokenene — aldri rett til FATAL. (Underkjennes tokenet i den
+# nye innloggingen, kommer en kode fra lista over, og token-stien tar over.)
+AUTH_RELOGIN_ERROR_CODES: frozenset[str] = frozenset(
+    {
+        "ACCOUNT_NOT_AUTHORIZED",
+        "CH_CLIENT_NOT_AUTHENTICATED",
+    }
+)
+
+# Feilsvar kommer som ProtoOAErrorRes (2142) eller, fra proxy-laget, som
+# ProtoErrorRes (50). Begge har errorCode + description.
+_ERROR_RES_PAYLOAD_TYPES: frozenset[int] = frozenset(
+    {ProtoOAErrorRes().payloadType, ProtoErrorRes().payloadType}
+)
+
+# Innloggings-meldingene — det eneste `send()` slipper gjennom før kontoen er
+# innlogget.
+_LOGIN_REQUESTS: tuple[type, ...] = (ProtoOAApplicationAuthReq, ProtoOAAccountAuthReq)
+
+# Forespørsler som endrer ordre eller posisjoner. Kommer en slik ikke av
+# gårde, skal det stå på WARNING; bakgrunns-forespørsler (avstemming,
+# historikk, abonnement) holder seg på DEBUG.
+_ORDER_REQUESTS: tuple[type, ...] = (
+    ProtoOANewOrderReq,
+    ProtoOAAmendPositionSLTPReq,
+    ProtoOAClosePositionReq,
+    ProtoOACancelOrderReq,
+)
+
+# Felter som tas med når en forespørsel beskrives i loggen. Bevisst en
+# hviteliste: tokens og app-hemmelighet skal aldri kunne havne der.
+_REQUEST_ID_FIELDS: tuple[str, ...] = ("positionId", "orderId", "symbolId")
+
+# Maks antall tapte forespørsler som navngis i [FRAKOBLET]-linja.
+_MAX_LOST_REQUESTS_LOGGED = 8
+
+# Feilede tilkoblingsforsøk logges første gang og deretter hver N-te gang.
+_CONNECT_FAILURE_LOG_EVERY = 10
+
+# Pause før neste tilkoblingsforsøk hvis Twisteds egen pause-beregning skulle
+# kaste (skal ikke skje; `_retry_policy` må uansett gi et tall).
+_FALLBACK_RETRY_DELAY_SEC = 5.0
 
 # AGRI-symbol-info dump-sti (flyttet fra ~/cot-explorer/data/prices/ til
 # Bedrock-repoet så vi ikke skriver utenfor repo-tre).
@@ -150,6 +222,54 @@ _SYMBOL_SILENCE_AGRI_THRESHOLD_SEC = 7200  # 2 t — agri har naturlig off-hours
 _HEARTBEAT_INTERVAL_SEC = 25
 _RECONCILE_INTERVAL_SEC = 900  # 15 min — fanger fantom-states mellom reconnects
 _WATCHDOG_INTERVAL_SEC = 30
+
+
+# ─────────────────────────────────────────────────────────────
+# Logg-hjelpere — kaster aldri (de kjører i reactor-callbacks)
+# ─────────────────────────────────────────────────────────────
+
+
+def _describe_request(message: Any) -> str:
+    """Meldingstype + id-felter, f.eks. «ProtoOAAmendPositionSLTPReq
+    positionId=17804016». Bare til loggen; må aldri stoppe en sending."""
+    name = type(message).__name__
+    try:
+        parts = [name]
+        for field in _REQUEST_ID_FIELDS:
+            value = getattr(message, field, None)
+            if isinstance(value, int) and not isinstance(value, bool) and value:
+                parts.append(f"{field}={value}")
+        return " ".join(parts)
+    except Exception:
+        return name
+
+
+def _reason_text(reason: Any) -> str:
+    """Årsak på én linje. En Twisted-Failure blir «Type: melding» i stedet
+    for den flerlinjede «[Failure instance: Traceback …]»."""
+    try:
+        value = getattr(reason, "value", None)
+        if isinstance(value, BaseException):
+            text = f"{type(value).__name__}: {value}"
+        else:
+            text = str(reason)
+        return " ".join(text.split())
+    except Exception:
+        return "ukjent årsak"
+
+
+def _maintenance_text(timestamp: Any) -> str:
+    """« (vedlikehold til 2026-12-12 19:43 UTC)» når megler oppgir når
+    vedlikeholdet slutter, ellers tom streng."""
+    if not isinstance(timestamp, int) or isinstance(timestamp, bool) or timestamp <= 0:
+        return ""
+    # Sekunder ifølge protokollen; tåler millisekunder.
+    seconds = timestamp / 1000 if timestamp > 100_000_000_000 else timestamp
+    try:
+        end = datetime.fromtimestamp(seconds, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return ""
+    return f" (vedlikehold til {end:%Y-%m-%d %H:%M} UTC)"
 
 
 # ─────────────────────────────────────────────────────────────
@@ -197,14 +317,20 @@ _REFRESH_HTTP_TIMEOUT_SEC = 15
 class RefreshTokenError(RuntimeError):
     """OAuth-refresh-call mot cTrader feilet (4xx/5xx eller nettverk).
 
-    Fanges av `_on_error_res` så bot faller tilbake til `_fatal_exit(78)`
-    når refresh ikke er mulig — operatør må generere ny token manuelt.
+    Fanges av `_try_refresh_and_reauth`, som avgjør om boten skal prøve
+    videre (`_continue_after_failed_refresh`).
     """
 
     def __init__(self, status_code: int | None, body: str) -> None:
         self.status_code = status_code
         self.body = body
         super().__init__(f"refresh failed (status={status_code}): {body[:200]}")
+
+    @property
+    def server_unavailable(self) -> bool:
+        """True når OAuth-serveren ikke tok stilling til tokenet: nettfeil
+        eller tidsavbrudd (ingen statuskode), 429 eller 5xx."""
+        return self.status_code is None or self.status_code == 429 or self.status_code >= 500
 
 
 @dataclass
@@ -317,7 +443,27 @@ class CtraderClient:
 
         # Reconnect-budsjett
         self._reconnect_times: list[float] = []
+        # Sann fra boten selv har avbrutt forbindelsen til den faktisk er
+        # borte. Det som måtte komme på den gamle forbindelsen i mellomtiden
+        # er historie og skal ikke utløse noe nytt. Blir forbindelsen ikke
+        # borte, går nødutgangen i `_supervise_login`.
         self._reconnecting: bool = False
+
+        # Innlogging på kontonivå er målet — ikke TCP. Sann fra megler har
+        # godkjent konto-innloggingen til forbindelsen faller eller megler
+        # melder at sesjonen er lukket.
+        self._account_authed: bool = False
+        # Våkne watchdog-runder (à 30 s) siden siste livstegn mens kontoen
+        # ikke er innlogget. Telles i runder, ikke veggklokke: dvale skal
+        # ikke regnes som ventetid.
+        self._wait_rounds: int = 0
+        # Feilede tilkoblingsforsøk på rad (til loggen), og om neste kall på
+        # `_retry_policy` følger en frakobling og ikke et feilet forsøk.
+        self._connect_failures: int = 0
+        self._retry_follows_disconnect: bool = False
+        # Twisteds standard-pause mellom tilkoblingsforsøk (1,5^n s, maks
+        # 60 s, + 0–1 s) — den samme ClientService brukte før.
+        self._backoff: Callable[[int], float] = backoffPolicy()
 
         # Watchdog
         self._last_spot_time: float | None = None
@@ -327,20 +473,33 @@ class CtraderClient:
         self._reconcile_loop: task.LoopingCall | None = None
         self._watchdog_loop: task.LoopingCall | None = None
 
-        # Pending requests (clientMsgId → type) — for debug
+        # Forespørsler som venter på svar: meldings-id → beskrivelse. Brukes
+        # til å si hvilken forespørsel et feilsvar eller tidsavbrudd gjaldt.
+        # Nøkkelen er bibliotekets egen meldings-id, `str(id(deferred))`.
         self._pending_requests: dict[str, str] = {}
         self._lock = Lock()
 
-        # Refresh-token-flow: maks ett forsøk per prosess-livsløp.
-        # Hindrer evig retry hvis cTrader rejecter også den nye tokenen.
+        # Refresh-token-flow: maks ett forsøk mellom to vellykkede
+        # konto-innlogginger. Hindrer evig retry hvis cTrader avviser også
+        # det nye tokenet. Nullstilles i `_on_account_auth`.
         self._refresh_attempted: bool = False
 
-        # Disk-reload av tokens: maks ett forsøk per prosess-livsløp.
-        # Dekker tilfellet der tokens er rotert utenfor prosessen (manuelt
-        # eller av annen prosess) slik at secrets.env har gyldige tokens
-        # mens in-memory-kopien er død. (Bug 2026-11-11: bot nede i 13
-        # dager med gyldige tokens på disk.)
+        # Disk-reload av tokens: maks ett forsøk mellom to vellykkede
+        # konto-innlogginger. Dekker tilfellet der tokens er rotert utenfor
+        # prosessen (manuelt eller av annen prosess) slik at secrets.env har
+        # gyldige tokens mens in-memory-kopien er død. (Bug 2026-11-11: bot
+        # nede i 13 dager med gyldige tokens på disk.) Nullstilles i
+        # `_on_account_auth`.
         self._disk_reload_attempted: bool = False
+
+        # Tidligste tidspunkt (unix) for neste refresh-kall etter at
+        # OAuth-serveren ikke svarte. Uten den ville en megler som lukker
+        # forbindelsen etter avvist innlogging gitt ett kall hvert 5. sekund.
+        self._refresh_not_before: float = 0.0
+
+        # Sann når reactor er på vei ned, også etter en stopp noen har bedt
+        # om (SIGTERM/SIGINT). Frakoblingen som følger er da ikke et brudd.
+        self._stopping: bool = False
 
         # Exit-kode fra `_fatal_exit` — leses av `bot/__main__.py` etter at
         # reactor har stoppet, slik at prosessen faktisk avslutter med
@@ -367,15 +526,47 @@ class CtraderClient:
         log.info("  Server: %s:%s", endpoint, EndPoints.PROTOBUF_PORT)
         log.info("═══════════════════════════════════════")
 
-        self.client = Client(endpoint, EndPoints.PROTOBUF_PORT, TcpProtocol)
+        # Gjenoppkoblingen eies av bibliotekets ClientService. Den får
+        # pausen mellom forsøkene fra `_retry_policy`, som også er
+        # livstegnet nødutgangen ser etter.
+        self.client = Client(
+            endpoint,
+            EndPoints.PROTOBUF_PORT,
+            TcpProtocol,
+            retryPolicy=self._retry_policy,
+        )
         self.client.setConnectedCallback(self._on_connected)
         self.client.setDisconnectedCallback(self._on_disconnected)
         self.client.setMessageReceivedCallback(self._on_message)
         self.client.startService()
 
         self._heartbeat_loop = task.LoopingCall(self._send_heartbeat)
+        # Vakta går fra oppstart, ikke først fra første tilkobling: også et
+        # første tilkoblingsforsøk som verken lykkes eller feiler skal fanges
+        # (ellers kan en fersk prosess etter nødutgangen bli hengende stum).
+        self._start_watchdog()
 
+        reactor.addSystemEventTrigger(  # type: ignore[attr-defined]
+            "before", "shutdown", self._on_reactor_shutdown
+        )
         reactor.run()  # type: ignore[attr-defined]
+
+    def _on_reactor_shutdown(self) -> None:
+        """Kalles rett før reactor river forbindelsene under avslutning.
+
+        Uten dette ville en vanlig `systemctl stop` telt som et brudd: etter
+        fem brudd på ti minutter ga den exit 79 og varsel om at boten feilet.
+        """
+        self._stopping = True
+
+    def _start_watchdog(self) -> None:
+        """Start watchdog-runden hvis den ikke alt går. Kaster aldri."""
+        try:
+            if self._watchdog_loop is None or not self._watchdog_loop.running:
+                self._watchdog_loop = task.LoopingCall(self._watchdog_check)
+                self._watchdog_loop.start(_WATCHDOG_INTERVAL_SEC, now=False)
+        except Exception:
+            log.exception("[WATCHDOG] Klarte ikke å starte vakta")
 
     # ─────────────────────────────────────────────────────────
     #  Tilkobling + reconnect
@@ -384,6 +575,12 @@ class CtraderClient:
     def _on_connected(self, client: Client) -> None:
         log.info("[TILKOBLET] Autentiserer applikasjon...")
         self._reconnecting = False
+        # Ny forbindelse = ikke innlogget ennå. Fristen for konto-innlogging
+        # (reconnect.account_auth_timeout_sec) telles i watchdog-runder herfra.
+        self._account_authed = False
+        self._wait_rounds = 0
+        self._connect_failures = 0
+        self._retry_follows_disconnect = False
         # Nullstill spot-klokka ved (re)tilkobling. Uten dette ser watchdogen
         # fortsatt siste spot fra FØR frakoblingen og fyrer en ny reconnect
         # 30 s etter at vi er oppe igjen (dobbel reconnect etter laptop-
@@ -392,16 +589,17 @@ class CtraderClient:
         self._last_spot_time = time.time()
         if self._heartbeat_loop is not None and not self._heartbeat_loop.running:
             self._heartbeat_loop.start(_HEARTBEAT_INTERVAL_SEC)
-        if self._watchdog_loop is None or not self._watchdog_loop.running:
-            self._watchdog_loop = task.LoopingCall(self._watchdog_check)
-            self._watchdog_loop.start(_WATCHDOG_INTERVAL_SEC, now=False)
+        self._start_watchdog()
         self._authenticate_application()
 
     def _authenticate_application(self) -> None:
         """Send `ProtoOAApplicationAuthReq` med gjeldende credentials.
 
-        Trekt ut fra `_on_connected` slik at refresh-token-flyten kan
-        re-trigge app-auth uten å måtte vente på en ny TCP-tilkobling.
+        Kalles bare fra `_on_connected`, én gang per forbindelse. Svaret
+        (`_on_app_auth`) sender konto-innloggingen. Etter token-bytte skal
+        hele rekka gå på nytt via `_relogin()` — megler godkjenner ikke en
+        applikasjon som alt er innlogget på forbindelsen, og da ble
+        konto-innloggingen aldri sendt (12. des 2026: 10,5 t uten konto).
         """
         req = ProtoOAApplicationAuthReq()
         req.clientId = self._creds.client_id
@@ -409,7 +607,38 @@ class CtraderClient:
         self.send(req)
 
     def _on_disconnected(self, client: Client, reason: Any) -> None:
-        log.warning("[FRAKOBLET] %s — prøver igjen om 10 sek...", reason)
+        aborted_by_bot = self._reconnecting
+        shutting_down = self._stopping or self.fatal_exit_code is not None
+        self._account_authed = False
+        self._reconnecting = False
+        # Livstegn for nødutgangen: forbindelsen er faktisk borte, og
+        # biblioteket planlegger nytt forsøk (se `_retry_policy`).
+        self._wait_rounds = 0
+        self._retry_follows_disconnect = True
+        # Forespørsler som ikke hadde fått svar går tapt med forbindelsen.
+        # De nevnes her, og gir ikke hver sin tidsavbrudd-linje senere.
+        lost = list(self._pending_requests.values())
+        self._pending_requests.clear()
+        lost_text = ""
+        if lost:
+            named = ", ".join(lost[:_MAX_LOST_REQUESTS_LOGGED])
+            more = len(lost) - _MAX_LOST_REQUESTS_LOGGED
+            lost_text = f" {len(lost)} forespørsel(er) uten svar gikk tapt: {named}" + (
+                f" og {more} til." if more > 0 else "."
+            )
+        log.warning(
+            "[FRAKOBLET] %s%s — %s.%s",
+            "Avbrutt av boten: " if aborted_by_bot else "",
+            _reason_text(reason),
+            "boten avslutter"
+            if shutting_down
+            else "biblioteket kobler til på nytt selv (første forsøk om 1,5–2,5 s)",
+            lost_text,
+        )
+        if shutting_down:
+            # Reactor stopper og lukker forbindelsen. Skal ikke telle mot
+            # budsjettet (og dermed ikke kunne bytte ut exit-koden).
+            return
         rc = self._startup.reconnect
         now = time.time()
         # Rydd opp timestamps utenfor vinduet
@@ -424,8 +653,95 @@ class CtraderClient:
                 rc.window_sec,
             )
             self._fatal_exit(79)
-            return
-        reactor.callLater(10, self.client.startService)  # type: ignore[attr-defined,union-attr]
+
+    def _retry_policy(self, attempt: int) -> float:
+        """Pause (sekunder) før neste tilkoblingsforsøk — gis til `Client`.
+
+        ClientService kaller denne hver gang en forbindelse har falt eller
+        et tilkoblingsforsøk har feilet, INNE i sin egen tilstandsovergang.
+        Den må derfor aldri kaste og aldri kalle tilbake inn i klienten.
+        Pausen er Twisteds standard, som før. Kallet er også livstegnet
+        nødutgangen i `_supervise_login` ser etter: så lenge forsøk feiler
+        (nettet er nede), går gjenoppkoblingen, og en restart hjelper ikke.
+        """
+        try:
+            delay = float(self._backoff(attempt))
+        except Exception:
+            delay = _FALLBACK_RETRY_DELAY_SEC
+        try:
+            # Pausen biblioteket selv har varslet regnes ikke som stillstand.
+            self._wait_rounds = -int(delay // _WATCHDOG_INTERVAL_SEC)
+            if self._retry_follows_disconnect:
+                self._retry_follows_disconnect = False
+            else:
+                self._connect_failures += 1
+                if (
+                    self._connect_failures == 1
+                    or self._connect_failures % _CONNECT_FAILURE_LOG_EVERY == 0
+                ):
+                    log.warning(
+                        "[TILKOBLING] Tilkoblingsforsøk feilet (%d på rad) — "
+                        "biblioteket prøver igjen om %.0f s.",
+                        self._connect_failures,
+                        delay,
+                    )
+        except Exception:
+            log.exception("[TILKOBLING] Bokføring av tilkoblingsforsøk feilet")
+        return delay
+
+    def _abort_connection(self) -> bool:
+        """Riv gjeldende forbindelse uten å vente på motparten.
+
+        `abortConnection` lukker lokalt med en gang, så ClientService kobler
+        til på nytt etter 1,5–2,5 s. (Den gamle `stopService()` gjorde en
+        høflig TLS-lukking som venter på svar fra en motpart som etter dvale
+        ikke finnes: 17 min blind etter hver oppvåkning, og 14. des 2026 for
+        godt.)
+
+        Gjør INGENTING når biblioteket ikke er tilkoblet: `whenConnected()`
+        gir da en Deferred som fyrer på NESTE forbindelse, og en avbryt-
+        callback der ville tatt ned en frisk forbindelse. Returnerer True
+        bare hvis en forbindelse faktisk ble avbrutt.
+        """
+        client = self.client
+        if client is None or client.isConnected is not True:
+            return False
+        try:
+            found: list[Any] = []
+            waiting = client.whenConnected(failAfterFailures=1)
+            waiting.addCallbacks(found.append, lambda _failure: None)
+            if not found:
+                # Ikke ferdig tilkoblet likevel. Lytteren skal ikke bli
+                # hengende og fyre på en senere forbindelse.
+                waiting.cancel()
+                return False
+            transport = found[0].transport
+        except Exception:
+            log.exception("[TILKOBLING] Fant ikke forbindelsen som skulle avbrytes")
+            return False
+        self._reconnecting = True
+        self._account_authed = False
+        self._wait_rounds = 0
+        try:
+            transport.abortConnection()
+        except Exception:
+            # Skal ikke skje. Blir forbindelsen stående, tar nødutgangen den.
+            log.exception("[TILKOBLING] abortConnection feilet")
+        return True
+
+    def _relogin(self) -> None:
+        """Start innloggingen forfra: applikasjon → konto med gjeldende tokens.
+
+        Forbindelsen avbrytes, biblioteket kobler til igjen, og
+        `_on_connected` kjører den vanlige rekka — den samme veien som hver
+        vellykket innlogging i drift har gått. Å sende konto-innloggingen
+        direkte på den åpne forbindelsen ville spart noen sekunder, men
+        meglers oppførsel der er ikke kjent og kan ikke prøves uten å rotere
+        ekte tokens. Er boten ikke tilkoblet, skjer det samme av seg selv
+        ved neste tilkobling.
+        """
+        self._account_authed = False
+        self._abort_connection()
 
     def _fatal_exit(self, code: int = 78) -> None:
         """Stopp reactor og avslutt prosessen med feilkode.
@@ -433,6 +749,10 @@ class CtraderClient:
         Signalerer til systemd / operatør at botrestart med nye credentials
         kreves. Ikke bruk for forbigående feil.
         """
+        if self.fatal_exit_code is not None:
+            # Første fatale kode vinner — en 78 skal ikke bli til 79 av det
+            # som skjer mens reactor stopper.
+            return
         self.fatal_exit_code = code
         try:
             if reactor.running:  # type: ignore[attr-defined]
@@ -452,10 +772,17 @@ class CtraderClient:
     def _on_message(self, client: Client, message: Any) -> None:
         msg_type = message.payloadType
         handler = self._handlers().get(msg_type)
-        if handler is not None:
-            handler(Protobuf.extract(message))
-        else:
+        if handler is None:
             log.info("[MELDING] Uhåndtert type: %s", msg_type)
+        elif msg_type in _ERROR_RES_PAYLOAD_TYPES:
+            # Et feilsvar bærer meldings-id-en til forespørselen det gjelder.
+            # Biblioteket kaller oss FØR det fyrer forespørselens Deferred,
+            # så forespørselen står fortsatt i `_pending_requests` her.
+            self._on_error_res(
+                Protobuf.extract(message), str(getattr(message, "clientMsgId", "") or "")
+            )
+        else:
+            handler(Protobuf.extract(message))
 
     def _handlers(self) -> dict[int, Callable[[Any], None]]:
         """Bygg dispatcher-mapping. Instansierer engang per kall; billig
@@ -476,6 +803,12 @@ class CtraderClient:
             ProtoOATrailingSLChangedEvent().payloadType: self._on_trailing_sl_changed,
             ProtoOAOrderErrorEvent().payloadType: self._on_order_error,
             ProtoOAErrorRes().payloadType: self._on_error_res,
+            # Feil fra proxy-laget (payloadType 50): samme felter, samme vei.
+            ProtoErrorRes().payloadType: self._on_error_res,
+            # Megler har lukket konto-sesjonen (2164) / ugyldiggjort tokenet
+            # (2147). Ble før bare logget som «Uhåndtert type».
+            ProtoOAAccountDisconnectEvent().payloadType: self._on_account_disconnect,
+            ProtoOAAccountsTokenInvalidatedEvent().payloadType: self._on_token_invalidated,
             ProtoOAReconcileRes().payloadType: self._on_reconcile,
             ProtoOAGetAccountListByAccessTokenRes().payloadType: _noop,
             # Svaret håndteres via Deferred-en i `request_position_deals`.
@@ -488,21 +821,69 @@ class CtraderClient:
     # ─────────────────────────────────────────────────────────
 
     def send(self, message: Any, timeout: int = 30) -> Any:
-        """Wrapper rundt client.send med stille errback og økt timeout.
+        """Wrapper rundt client.send med økt timeout. Kaster aldri.
 
-        Returnerer Deferred (eller None ved feil). Caller kan
-        addCallback/addErrback hvis de trenger resultat.
+        Returnerer Deferred, eller None når forespørselen ikke ble sendt.
+        Caller kan addCallback hvis de trenger resultat; tidsavbrudd og
+        andre feil kommer dit som None (som før), men logges nå her.
+
+        Før kontoen er innlogget sendes bare innloggings-meldingene. Alt
+        annet ville megler avvist, og biblioteket ville holdt det igjen og
+        sendt det FØR innloggingen på neste forbindelse.
         """
         if self.client is None:
             log.debug("[SEND] client ikke initialisert — hopper over")
             return None
+        desc = _describe_request(message)
+        if not self._account_authed and not isinstance(message, _LOGIN_REQUESTS):
+            log.log(
+                logging.WARNING if isinstance(message, _ORDER_REQUESTS) else logging.DEBUG,
+                "[SEND] %s ikke sendt — kontoen er ikke innlogget hos megler.",
+                desc,
+            )
+            return None
         try:
             d = self.client.send(message, responseTimeoutInSeconds=timeout)
-            d.addErrback(lambda f: None)
-            return d
         except Exception as e:
-            log.debug("[SEND] Feil: %s", e)
+            log.warning("[SEND] %s ikke sendt: %s", desc, e)
             return None
+        try:
+            # Biblioteket bruker str(id(deferred)) som meldings-id når vi ikke
+            # oppgir en; megler sender den tilbake i svaret, også i feilsvar.
+            msg_id = str(id(d))
+            self._pending_requests[msg_id] = desc
+            d.addCallbacks(
+                self._request_answered,
+                self._request_failed,
+                callbackArgs=(msg_id,),
+                errbackArgs=(msg_id, desc, timeout),
+            )
+        except Exception:
+            log.exception("[SEND] Klarte ikke å følge opp %s", desc)
+        return d
+
+    def _request_answered(self, message: Any, msg_id: str) -> Any:
+        """Svar mottatt (også feilsvar — det er logget i `_on_error_res`)."""
+        self._pending_requests.pop(msg_id, None)
+        return message
+
+    def _request_failed(self, failure: Any, msg_id: str, desc: str, timeout: int) -> None:
+        """Forespørselen fikk ikke svar. Logg hvorfor, og gi None videre
+        (callere regner None som «ikke noe svar», som før)."""
+        try:
+            still_waiting = self._pending_requests.pop(msg_id, None) is not None
+            if failure.check(defer.TimeoutError):
+                # Falt forbindelsen i mellomtiden, står forespørselen alt i
+                # [FRAKOBLET]-linja og skal ikke meldes en gang til.
+                if still_waiting:
+                    log.warning(
+                        "[TIDSAVBRUDD] %s fikk ikke svar fra megler på %s s.", desc, timeout
+                    )
+            else:
+                log.warning("[SEND] %s kom ikke fram til megler: %s", desc, _reason_text(failure))
+        except Exception:
+            log.exception("[SEND] Klarte ikke å logge feilet forespørsel")
+        return None
 
     def send_reconcile(self) -> None:
         req = ProtoOAReconcileReq()
@@ -689,7 +1070,21 @@ class CtraderClient:
         self.send(req)
 
     def _on_account_auth(self, res: Any) -> None:
+        if self._reconnecting:
+            # Svar på en forbindelse boten alt har avbrutt — gjelder ikke.
+            log.info("[AUTH] Konto-innlogging godkjent på en avbrutt forbindelse — ignorerer.")
+            return
         log.info("[AUTH] Konto %s autentisert", self._creds.account_id)
+        self._account_authed = True
+        self._wait_rounds = 0
+        # Innloggingen lyktes med tokenene vi har nå. Engangs-forsøkene
+        # (disk-reload og refresh) står dermed til rådighet igjen ved neste
+        # token-feil — ellers ville andre token-feil i samme prosess gitt
+        # FATAL 78, som systemd aldri restarter. Vernet mot evig
+        # refresh-løkke består: uten vellykket innlogging imellom nullstilles
+        # ingenting, og andre token-feil gir fortsatt FATAL.
+        self._refresh_attempted = False
+        self._disk_reload_attempted = False
         req = ProtoOATraderReq()
         req.ctidTraderAccountId = self._creds.account_id
         self.send(req)
@@ -1000,38 +1395,143 @@ class CtraderClient:
         except Exception:
             log.exception("[CALLBACK] on_order_error feilet")
 
-    def _on_error_res(self, event: Any) -> None:
-        # Auth-fatal-koder: prøv refresh-flow én gang før FATAL-exit.
-        err_code = getattr(event, "errorCode", "")
+    def _on_error_res(self, event: Any, client_msg_id: str = "") -> None:
+        """Feilsvar fra megler (ProtoOAErrorRes / ProtoErrorRes).
+
+        Alltid én WARNING-linje. Token-koder går token-stien, «ikke
+        innlogget»-koder gir ny innlogging, alt annet går til callbacken.
+        """
+        raw_code = getattr(event, "errorCode", "")
+        err_code = raw_code if isinstance(raw_code, str) else ""
+        self._log_error_res(event, client_msg_id)
         if err_code in AUTH_FATAL_ERROR_CODES:
-            if not self._disk_reload_attempted:
-                self._disk_reload_attempted = True
-                if self._try_reload_tokens_from_disk():
-                    log.warning(
-                        "[AUTH] %s — secrets.env har nyere tokens enn prosessen; "
-                        "re-autentiserer med dem.",
-                        err_code,
-                    )
-                    self._authenticate_application()
-                    return
-            if self._creds.refresh_token and not self._refresh_attempted:
-                self._refresh_attempted = True
-                log.warning(
-                    "[AUTH] %s — forsøker token-refresh (engangs-retry).",
-                    err_code,
-                )
-                if self._try_refresh_and_reauth():
-                    return
-            log.error(
-                "[FATAL] cTrader auth-feil: %s — token må regenereres og bot restartes",
-                err_code,
-            )
-            self._fatal_exit(78)
+            if self._reconnecting:
+                # Boten har alt avbrutt denne forbindelsen (f.eks. etter 2164
+                # et øyeblikk før, eller etter forrige token-feil i samme
+                # segment). Er tokenet virkelig ugyldig, avviser megler
+                # konto-innloggingen på den nye forbindelsen, og da behandles
+                # det der — én gang.
+                log.info("[AUTH] %s kom på en forbindelse som alt er avbrutt.", err_code)
+                return
+            self._handle_token_error(err_code)
             return
+        if err_code in AUTH_RELOGIN_ERROR_CODES and self._account_authed and not self._reconnecting:
+            # Megler regner oss ikke som innlogget, men det gjorde vi selv.
+            # (Mens en innlogging pågår gjør vi ingenting her — fristen i
+            # watchdogen passer på den.)
+            log.warning("[AUTH] %s — logger inn på nytt med gjeldende tokens.", err_code)
+            self._relogin()
         try:
             self._callbacks.on_error_res(event)
         except Exception:
             log.exception("[CALLBACK] on_error_res feilet")
+
+    def _log_error_res(self, event: Any, client_msg_id: str) -> None:
+        """Én WARNING per feilsvar: kode, beskrivelse og hvilken forespørsel
+        det gjaldt (når meldings-id-en peker på en vi venter svar på)."""
+        try:
+            code = self._mask(str(getattr(event, "errorCode", "") or "")) or "ukjent kode"
+            description = (
+                self._mask(str(getattr(event, "description", "") or "")) or "ingen beskrivelse"
+            )
+            request = self._pending_requests.get(client_msg_id) if client_msg_id else None
+            log.warning(
+                "[FEILSVAR] %s: %s — gjaldt %s%s",
+                code,
+                description,
+                request or "ukjent forespørsel",
+                _maintenance_text(getattr(event, "maintenanceEndTimestamp", 0)),
+            )
+        except Exception:
+            log.exception("[FEILSVAR] Klarte ikke å logge feilsvar fra megler")
+
+    def _mask(self, text: str) -> str:
+        """Fjern tokens og app-hemmelighet fra tekst megler har sendt, før
+        den logges. Megler skal ikke gjengi dem, men journalen er ikke
+        stedet å oppdage det."""
+        for secret in (
+            self._creds.access_token,
+            self._creds.refresh_token,
+            self._creds.client_secret,
+        ):
+            if isinstance(secret, str) and secret and secret in text:
+                text = text.replace(secret, "***")
+        return text
+
+    def _handle_token_error(self, err_code: str) -> None:
+        """Megler godtar ikke tokenet: disk-reload → refresh → FATAL 78.
+
+        Refresh brukes høyst én gang mellom to vellykkede konto-innlogginger
+        (flaggene nullstilles i `_on_account_auth`) så lenge OAuth-serveren
+        svarer. Avslår den, leses disk én gang til før det blir FATAL. Svarer
+        den ikke, prøves det på nytt når innloggingsfristen går ut. Se
+        `_continue_after_failed_refresh`.
+        """
+        if not self._disk_reload_attempted:
+            self._disk_reload_attempted = True
+            if self._try_reload_tokens_from_disk():
+                log.warning(
+                    "[AUTH] %s — secrets.env har nyere tokens enn prosessen; "
+                    "logger inn på nytt med dem.",
+                    err_code,
+                )
+                self._relogin()
+                return
+        if self._creds.refresh_token and not self._refresh_attempted:
+            wait = self._refresh_not_before - time.time()
+            if wait > 0:
+                # OAuth-serveren svarte ikke sist. Les disk på nytt ved neste
+                # token-feil, og la innloggingsfristen styre når den kommer.
+                self._disk_reload_attempted = False
+                self._account_authed = False
+                log.info("[AUTH] %s — venter %.0f s med nytt token-kall.", err_code, wait)
+                return
+            self._refresh_attempted = True
+            log.warning(
+                "[AUTH] %s — forsøker token-refresh (engangs-retry).",
+                err_code,
+            )
+            if self._try_refresh_and_reauth():
+                return
+        log.error(
+            "[FATAL] cTrader auth-feil: %s — token må regenereres og bot restartes",
+            err_code,
+        )
+        self._fatal_exit(78)
+
+    def _on_account_disconnect(self, event: Any) -> None:
+        """Melding 2164: megler har lukket konto-sesjonen (vedlikehold,
+        utløpt token …). Ny innlogging med en gang — før ventet boten på
+        fem minutters spot-stillhet, eller for alltid hvis spot fortsatte."""
+        try:
+            account = getattr(event, "ctidTraderAccountId", None)
+            if account != self._creds.account_id:
+                log.info("[AUTH] Melding 2164 gjelder konto %s, ikke vår — ignorerer.", account)
+                return
+            self._session_closed_by_broker("konto-sesjonen er lukket (melding 2164)")
+        except Exception:
+            log.exception("[AUTH] Håndtering av melding 2164 feilet")
+
+    def _on_token_invalidated(self, event: Any) -> None:
+        """Melding 2147: tokenet er ugyldiggjort (fornyet av en annen
+        prosess, trukket tilbake …) og sesjonen mot kontoen er avsluttet."""
+        try:
+            accounts = list(getattr(event, "ctidTraderAccountIds", None) or [])
+            if self._creds.account_id not in accounts:
+                log.info("[AUTH] Melding 2147 gjelder konto %s, ikke vår — ignorerer.", accounts)
+                return
+            reason = self._mask(str(getattr(event, "reason", "") or ""))
+            detail = f": {reason}" if reason else ""
+            self._session_closed_by_broker(f"tokenet er ugyldiggjort (melding 2147{detail})")
+        except Exception:
+            log.exception("[AUTH] Håndtering av melding 2147 feilet")
+
+    def _session_closed_by_broker(self, what: str) -> None:
+        if not self._account_authed or self._reconnecting:
+            log.info("[AUTH] Megler melder at %s — ny innlogging pågår allerede.", what)
+            return
+        log.warning("[AUTH] Megler melder at %s — logger inn på nytt nå.", what)
+        self._relogin()
 
     def _try_reload_tokens_from_disk(self) -> bool:
         """Les tokens fra secrets.env og ta dem i bruk hvis de er endret.
@@ -1039,9 +1539,9 @@ class CtraderClient:
         Leser fila direkte (ikke `os.environ` — env er et øyeblikksbilde
         fra prosess-start og er nettopp det som er utdatert). Returnerer
         True kun hvis access-tokenet på disk er forskjellig fra det i
-        minnet; da er in-memory creds oppdatert og caller skal re-auth.
-        Refresh-token tas med i samme slengen siden Spotware roterer
-        begge samtidig.
+        minnet; da er in-memory creds oppdatert og caller skal logge inn
+        på nytt (`_relogin`). Refresh-token tas med i samme slengen siden
+        Spotware roterer begge samtidig.
         """
         try:
             on_disk = load_secrets(DEFAULT_SECRETS_PATH)
@@ -1060,17 +1560,19 @@ class CtraderClient:
         return True
 
     def _try_refresh_and_reauth(self) -> bool:
-        """Refresh OAuth-tokens og re-trigg app-auth.
+        """Refresh OAuth-tokens og start full innlogging på nytt.
 
-        Returnerer True hvis refresh-flyten fullførte uten exception og
-        ny app-auth ble sendt — i så fall skal caller IKKE kalle
-        `_fatal_exit`. False = refresh feilet, fall through til FATAL.
+        Returnerer True når ny innlogging (applikasjon → konto) er satt i
+        gang eller kommer av seg selv — da skal caller IKKE kalle
+        `_fatal_exit`. False = nye tokens kom, men kan ikke brukes eller
+        lagres; fall through til FATAL.
         """
         try:
             payload = refresh_ctrader_access_token(self._creds)
         except RefreshTokenError as exc:
             log.error("[AUTH] Refresh-token-call feilet: %s", exc)
-            return False
+            self._continue_after_failed_refresh(exc)
+            return True
 
         new_access = payload.get("access_token")
         new_refresh = payload.get("refresh_token") or self._creds.refresh_token
@@ -1092,9 +1594,48 @@ class CtraderClient:
 
         self._creds.access_token = new_access
         self._creds.refresh_token = new_refresh
-        log.info("[AUTH] Tokens refreshet OK — re-autentiserer applikasjon.")
-        self._authenticate_application()
+        log.info(
+            "[AUTH] Tokens refreshet OK — logger inn på nytt (applikasjon → konto) med nytt token."
+        )
+        self._relogin()
         return True
+
+    def _continue_after_failed_refresh(self, exc: RefreshTokenError) -> None:
+        """Ett mislykket fornyelseskall er ikke grunn til å gi opp for godt
+        (FATAL 78 restartes aldri av systemd). To ting kan ligge bak:
+
+        - OAuth avslo refresh-tokenet. Regnbue bruker samme app og samme
+          secrets.env, og begge logger inn i de samme sekundene etter dvale.
+          Har den fornyet et øyeblikk før, avslås vårt kall, og de nye
+          tokenene kommer på disk rett etterpå. Logg inn på nytt nå; godtas
+          tokenet fortsatt ikke, leses disk én gang til (ca. 4 s senere). Er
+          disk uendret da, er tokenet virkelig dødt, og det blir FATAL 78
+          fordi refresh-forsøket er brukt.
+        - OAuth-serveren svarte ikke. Det sier ingenting om tokenet, så
+          forsøket regnes ikke som brukt. Neste kommer når
+          innloggingsfristen (`reconnect.account_auth_timeout_sec`) har
+          avbrutt denne forbindelsen, og aldri tidligere enn fristen selv
+          (`_refresh_not_before`) — også om megler lukker forbindelsen før.
+        """
+        self._disk_reload_attempted = False
+        if exc.server_unavailable:
+            pause = self._startup.reconnect.account_auth_timeout_sec
+            self._refresh_attempted = False
+            self._refresh_not_before = time.time() + pause
+            # Kontoen er ute uansett. Fristen regnes herfra.
+            self._account_authed = False
+            self._wait_rounds = 0
+            log.warning(
+                "[AUTH] OAuth-serveren svarte ikke, så tokenet er ikke avvist. Nytt forsøk "
+                "om ca. %d s.",
+                pause,
+            )
+            return
+        log.warning(
+            "[AUTH] Fornyelsen ble avslått. Logger inn på nytt og leser secrets.env en gang "
+            "til, i tilfelle en annen prosess nettopp har fornyet tokenet."
+        )
+        self._relogin()
 
     def _on_reconcile(self, res: Any) -> None:
         try:
@@ -1107,7 +1648,12 @@ class CtraderClient:
     # ─────────────────────────────────────────────────────────
 
     def _send_heartbeat(self) -> None:
-        if self.client is None:
+        # Bare når forbindelsen er oppe. Uten forbindelse holder biblioteket
+        # hjerteslaget igjen; når det så har tidsavbrutt (10 s) og neste
+        # tilkoblingsforsøk feiler, kaster biblioteket AlreadyCalledError —
+        # en «Unhandled error in Deferred»-traceback i journalen per
+        # hjerteslag så lenge nettet er nede.
+        if self.client is None or self.client.isConnected is not True:
             return
         try:
             d = self.client.send(ProtoHeartbeatEvent(), responseTimeoutInSeconds=10)
@@ -1116,26 +1662,33 @@ class CtraderClient:
             pass
 
     def _watchdog_check(self) -> None:
-        """Overvåker at spot-data strømmer inn. Reconnecter ved lang stillhet."""
-        if self._last_spot_time is None:
+        """Én watchdog-runde (hvert 30. s). Kaster aldri: en exception ut av
+        en LoopingCall stopper den for godt, og da er både spot-vakta og
+        nødutgangen borte uten at noe synes."""
+        try:
+            self._watchdog_round()
+        except Exception:
+            log.exception("[WATCHDOG] Runden feilet — fortsetter i neste")
+
+    def _watchdog_round(self) -> None:
+        if self.fatal_exit_code is not None:
+            return  # boten er på vei ned
+        if not self._account_authed or self._reconnecting:
+            self._supervise_login()
             return
-        if self._reconnecting:
+        # Innlogget: overvåk at spot-data strømmer inn.
+        self._wait_rounds = 0
+        if self._last_spot_time is None:
             return
         elapsed = time.time() - self._last_spot_time
         if elapsed > _WATCHDOG_RECONNECT_SEC:
             log.warning(
-                "[WATCHDOG] Ingen spot-data på %ds — forsøker reconnect.",
+                "[WATCHDOG] Ingen spot-data på %ds — avbryter forbindelsen og kobler til på nytt.",
                 int(elapsed),
             )
-            self._reconnecting = True
-            try:
-                if self.client is not None:
-                    self.client.stopService()
-            except Exception:
-                pass
-            if self.client is not None:
-                reactor.callLater(5, self.client.startService)  # type: ignore[attr-defined]
-        elif elapsed > _WATCHDOG_WARN_SEC:
+            self._relogin()
+            return
+        if elapsed > _WATCHDOG_WARN_SEC:
             log.warning(
                 "[WATCHDOG] Ingen spot-data på %ds — stille marked eller tap av tilkobling.",
                 int(elapsed),
@@ -1143,6 +1696,52 @@ class CtraderClient:
 
         if elapsed < _WATCHDOG_GLOBAL_FRESH_SEC:
             self._check_symbol_silence()
+
+    def _supervise_login(self) -> None:
+        """Watchdog-runde mens kontoen IKKE er innlogget.
+
+        - TCP er oppe, men megler har ikke godkjent konto-innloggingen innen
+          `reconnect.account_auth_timeout_sec`: avbryt og prøv på nytt i
+          samme prosess. En restart hjelper ikke når megler er problemet
+          (12. des 2026: fire timer der megler tok imot uten å logge inn
+          kontoen), og med standardverdien 180 s fyller slike avbrudd ikke
+          reconnect-budsjettet alene.
+        - Ingen forbindelse (eller et avbrudd som ikke slår inn) og ingen
+          livstegn fra gjenoppkoblingen på `reconnect.stall_exit_sec`:
+          nødutgang, exit 79, som systemd restarter. Livstegn er ny
+          tilkobling, frakobling og hvert feilede tilkoblingsforsøk
+          (`_retry_policy`) — så nett nede gir ingen restart, og boten
+          logger inn når nettet er tilbake. En restart nullstiller tilstand
+          som bare ligger i minnet for åpne posisjoner; derfor siste utvei.
+
+        Ventetiden telles i våkne watchdog-runder: runde nr. n kommer
+        mellom (n−1)·30 og n·30 s etter livstegnet, og det er det minste som
+        regnes. Fristene slår dermed inn 0–30 s etter at de er passert, og
+        aldri fordi maskinen har sovet.
+        """
+        rc = self._startup.reconnect
+        self._wait_rounds += 1
+        waited = (self._wait_rounds - 1) * _WATCHDOG_INTERVAL_SEC
+        connected = self.client is not None and self.client.isConnected is True
+        if connected and not self._reconnecting:
+            if waited < rc.account_auth_timeout_sec:
+                return
+            log.warning(
+                "[AUTH] Ingen konto-innlogging minst %d s etter tilkobling — "
+                "avbryter forbindelsen og prøver på nytt.",
+                waited,
+            )
+            if self._abort_connection():
+                return
+            # Klarte ikke å avbryte: da er dette nødutgangens sak.
+        if waited >= rc.stall_exit_sec:
+            log.error(
+                "[FATAL] Ingen innlogget konto og ingen livstegn fra "
+                "gjenoppkoblingen på minst %d s. Avslutter (exit 79) så "
+                "systemd starter boten på nytt.",
+                waited,
+            )
+            self._fatal_exit(79)
 
     def _check_symbol_silence(self) -> None:
         """Varsle hvis enkelt-symbol har vært stille > 30 min (2 t for agri)
