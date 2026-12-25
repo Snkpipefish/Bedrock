@@ -37,7 +37,10 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+# Horisontene boten kjenner (store bokstaver, slik signal-serveren sender dem).
+KNOWN_HORIZONS: tuple[str, ...] = ("SCALP", "SWING", "MAKRO")
 
 
 class ReconnectConfig(BaseModel):
@@ -235,15 +238,42 @@ class EntryGuardConfig(BaseModel):
     - max_same_direction_per_instrument: antall åpne posisjoner (alle
       horisonter) i samme retning på samme instrument. SILVER SWING+
       MAKRO 2026-09-04 åpnet 10:00:00 og ble stoppet 14:30:01 (NFP)
-      begge — samme tese, dobbel risiko.
+      begge — samme tese, dobbel risiko. Sjekkes både når bekreftelses-
+      vinduet opprettes og når ordren sendes (2026-12-22: bare den
+      første sjekken fantes, og to horisonter bekreftet på samme candle
+      ga 14 dobbeltposisjoner 5. sep–9. des). 0 = av.
+    - same_direction_priority: hvilken horisont som får ordren når flere
+      horisonter på samme instrument og retning bekreftes på samme
+      candle. Boten behandler symbolets signaler i denne rekkefølgen,
+      så den første i lista vinner — også når vinduene åpnes og
+      bekreftes på samme candle. Horisonter som ikke står her behandles
+      sist, i feed-rekkefølge (tom liste = feed-rekkefølge).
+      Begrunnelsen for rekkefølgen står i `config/bot.yaml`.
     """
 
     min_sl_distance_frac: float = 0.6
     max_sl_distance_frac: float = 1.5
     check_rr_at_fill: bool = True
     max_same_direction_per_instrument: int = 1
+    same_direction_priority: list[str] = Field(default_factory=lambda: ["SWING", "SCALP", "MAKRO"])
 
     model_config = ConfigDict(extra="forbid")
+
+    @field_validator("same_direction_priority")
+    @classmethod
+    def _validate_same_direction_priority(cls, value: list[str]) -> list[str]:
+        """Store bokstaver, kun kjente horisonter, ingen duplikater."""
+        horizons = [h.strip().upper() for h in value]
+        unknown = [h for h in horizons if h not in KNOWN_HORIZONS]
+        if unknown:
+            raise ValueError(
+                f"same_direction_priority: ukjent horisont {unknown}, gyldig: {list(KNOWN_HORIZONS)}"
+            )
+        if len(set(horizons)) != len(horizons):
+            raise ValueError(
+                f"same_direction_priority: samme horisont står flere ganger: {horizons}"
+            )
+        return horizons
 
 
 class HorizonMinRRConfig(BaseModel):

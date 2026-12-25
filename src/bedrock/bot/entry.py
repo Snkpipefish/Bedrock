@@ -131,6 +131,18 @@ def _initial_confirmation_stats() -> dict[str, Any]:
     }
 
 
+def _holds_slot(state: TradeState) -> bool:
+    """True når staten opptar en plass i vaktene som teller posisjoner.
+
+    Det gjør den når posisjonen er åpen (IN_TRADE) eller ordren er sendt
+    og venter på fill/aksept (`order_sent`). En MARKET-ordre blir
+    IN_TRADE først når fill-meldingen kommer ca. ett sekund senere, så
+    en vakt som bare teller IN_TRADE ser ikke ordre sendt på samme
+    candle (14 dobbeltposisjoner 5. sep–9. des 2026).
+    """
+    return state.phase == TradePhase.IN_TRADE or state.order_sent
+
+
 # Type-alias for callbacks som bor utenfor entry-modulen
 ExecuteTradeCallback = Callable[[dict[str, Any], TradeState, Candle], None]
 ManagePositionsCallback = Callable[[int, Candle], None]
@@ -646,7 +658,11 @@ class EntryEngine:
         # BUG-FIX Fase 8: IKKE kall _recalibrate_agri_levels på agri-signaler.
         # Setup-generator-ens reelle nivå-baserte SL/T1/T2/entry_zone
         # respekteres nå — gammel bot overstyrte dem med 1.5/2.5/3.5×ATR.
-        for sig in self.signal_data.get("signals", []):
+        # Rekkefølgen følger `entry_guard.same_direction_priority`: når
+        # flere horisonter på samme instrument og retning bekreftes på
+        # denne candlen, får den første ordren og resten stoppes av
+        # samme-retning-sjekken i `_execute_trade_impl`.
+        for sig in self._by_horizon_priority(self.signal_data.get("signals", [])):
             if sig.get("status") != "watchlist":
                 continue
             sid_for_sig = self._client.symbol_map.get(sig.get("instrument", ""))
@@ -837,15 +853,12 @@ class EntryEngine:
                     return
                 # Samme retning på annen horisont = samme tese med dobbel
                 # risiko (SILVER SWING+MAKRO 2026-09-04, begge stoppet
-                # 14:30:01). Teller IN_TRADE + ordre-in-flight.
+                # 14:30:01). Teller IN_TRADE + ordre-in-flight. States som
+                # bare venter på bekreftelse teller IKKE her (de kan stå
+                # ubekreftet i 6–24 candles); taket håndheves på nytt når
+                # ordren sendes (`_blocked_at_order_send`).
                 max_same = self._config.entry_guard.max_same_direction_per_instrument
-                same_dir_open = [
-                    s
-                    for s in self._active_states
-                    if getattr(s, "instrument", "") == instrument
-                    and s.direction == dirn
-                    and (s.phase == TradePhase.IN_TRADE or s.order_sent)
-                ]
+                same_dir_open = self._same_direction_holders(instrument, dirn)
                 if max_same > 0 and len(same_dir_open) >= max_same:
                     if sig_id not in self._same_dir_logged:
                         log.info(
@@ -1549,6 +1562,98 @@ class EntryEngine:
         return open_mins <= now_mins <= close_mins
 
     # ─────────────────────────────────────────────────────────
+    # Samme retning på tvers av horisonter: prioritet + sjekk ved ordre
+    # ─────────────────────────────────────────────────────────
+
+    def _by_horizon_priority(self, signals: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Signalene sortert etter `entry_guard.same_direction_priority`.
+
+        Stabil sortering: horisonter som ikke står i lista havner sist og
+        beholder feed-rekkefølgen seg imellom. Signal uten horisont regnes
+        som SWING, som ellers i motoren. Feed-lista selv røres ikke.
+        """
+        priority = list(self._config.entry_guard.same_direction_priority or ())
+        rank: dict[str, int] = {}
+        for i, name in enumerate(priority):
+            rank.setdefault(str(name).strip().upper(), i)
+        last = len(priority)
+
+        def _rank(sig: Any) -> int:
+            horizon = sig.get("horizon") if isinstance(sig, dict) else None
+            return rank.get(str(horizon or "SWING").strip().upper(), last)
+
+        return sorted(signals, key=_rank)
+
+    def _same_direction_holders(
+        self, instrument: str, direction: str, *, exclude: TradeState | None = None
+    ) -> list[TradeState]:
+        """States som opptar plass i samme instrument og retning — alle
+        horisonter. `exclude` er staten det spørres for (teller aldri selv)."""
+        return [
+            s
+            for s in self._active_states
+            if s is not exclude
+            and getattr(s, "instrument", "") == instrument
+            and s.direction == direction
+            and _holds_slot(s)
+        ]
+
+    def _blocked_at_order_send(self, sig: dict[str, Any], state: TradeState) -> bool:
+        """Gjenta re-entry-pausen og samme-retning-taket rett før ordren sendes.
+
+        Begge sjekkes når bekreftelsesvinduet opprettes, men ordren sendes
+        først når vinduet bekreftes — opptil 24 candles senere. I
+        mellomtiden kan en annen horisont på samme instrument og retning
+        ha fått ordre — også tidligere i SAMME candle-runde (14
+        dobbeltposisjoner 5. sep–9. des 2026, sist SPX500 SELL SCALP+SWING
+        9. des 16:00:00,450 og ,451) — eller en posisjon kan ha blitt
+        lukket slik at pausen løper. Staten selv teller aldri med.
+        Returnerer True (og logger) når ordren skal droppes; kaller
+        fjerner staten.
+        """
+        sig_id = str(sig.get("id") or "")
+        instrument = str(sig.get("instrument") or "")
+        dirn = str(sig.get("direction") or "")
+        horizon = str(sig.get("horizon") or "SWING")
+
+        last_exit = self._reentry_pause_blocking(instrument, dirn)
+        if last_exit is not None:
+            pause_h = self._config.cooldown.reentry_pause_hours
+            log.info(
+                "[RE-ENTRY-PAUSE] %s [%s] %s %s blokkert ved ordresending — forrige exit "
+                "%s, pause %.0ft (til %s). Fjerner ventende state.",
+                sig_id,
+                horizon,
+                instrument,
+                dirn,
+                last_exit.strftime("%Y-%m-%d %H:%M UTC"),
+                pause_h,
+                (last_exit + timedelta(hours=pause_h)).strftime("%Y-%m-%d %H:%M UTC"),
+            )
+            # Neste candle stopper ALERT-sjekken signalet — uten ny logglinje.
+            self._reentry_pause_logged.add(sig_id)
+            return True
+
+        max_same = self._config.entry_guard.max_same_direction_per_instrument
+        holders = self._same_direction_holders(instrument, dirn, exclude=state)
+        if max_same > 0 and len(holders) >= max_same:
+            log.info(
+                "[SAMME-RETNING] %s [%s] %s blokkert ved ordresending — %d/%d %s-posisjon(er) "
+                "eller ordre allerede ute på %s (%s). Fjerner ventende state.",
+                sig_id,
+                horizon,
+                dirn,
+                len(holders),
+                max_same,
+                dirn,
+                instrument,
+                ", ".join(f"{s.signal_id}/{s.horizon}" for s in holders),
+            )
+            self._same_dir_logged.add(sig_id)
+            return True
+        return False
+
+    # ─────────────────────────────────────────────────────────
     # _execute_trade — gates + sizing + ordre-sending
     # ─────────────────────────────────────────────────────────
 
@@ -1592,11 +1697,41 @@ class EntryEngine:
                 state.phase.name,
             )
             return
+        # ALERT-vaktene som kan ha fått nytt svar siden vinduet ble åpnet:
+        # re-entry-pause og samme retning på annen horisont.
+        if self._blocked_at_order_send(sig, state):
+            self._remove_state(state)
+            return
         # Reservér slot tidlig så samtidige confirmation-events ikke
         # begge kan komme forbi guarden over. Nullstilles av
-        # `_remove_state` hvis en gate under avviser traden.
+        # `_remove_state` hvis en gate under avviser traden. Fra nå
+        # teller staten i samme-retning-sjekken og tellevaktene, så
+        # ENHVER vei ut uten sendt ordre må frigjøre plassen.
         state.order_sent = True
+        try:
+            self._gate_size_and_send(sig, state, candle)
+        except Exception:
+            # Uventet feil (misdannet signal, feil i ordre-byggingen) ville
+            # ellers latt staten stå med `order_sent=True` uten ordre: den
+            # sperret da neste ben og talte i gruppe- og totaltakene.
+            # Ingen ordre er sendt: `send_new_order` er siste linje i
+            # `_gate_size_and_send`, og `CtraderClient.send` fanger selv
+            # feil fra selve sendingen — et unntak her kommer fra før noe
+            # gikk til megler. Fanges og logges så resten av candle-runden
+            # (andre signaler, posisjonsstyring) kjører.
+            log.exception(
+                "[FEIL] %s — uventet feil før ordren ble sendt; fjerner state og frigjør plassen.",
+                sig.get("id"),
+            )
+            self._remove_state(state)
 
+    def _gate_size_and_send(self, sig: dict[str, Any], state: TradeState, candle: Candle) -> None:
+        """Resten av `_execute_trade_impl`: vakter, sizing og ordre.
+
+        Kalles bare derfra, etter at staten har reservert plassen
+        (`order_sent=True`). Hver vei ut som avviser handelen kaller
+        `_remove_state(state)`.
+        """
         gs = (self.signal_data or {}).get("global_state", {})
         rules = (self.signal_data or {}).get("rules", {})
 
@@ -1714,11 +1849,13 @@ class EntryEngine:
         # ordrer i uke 38/2026).
         if instr_name in AGRI_INSTRUMENTS:
             agri_cfg = self._config.agri
-            # 1) Maks samtidige agri-posisjoner
+            # 1) Maks samtidige agri-posisjoner. Teller åpne posisjoner
+            # og ordre som er sendt (`_holds_slot`), aldri staten selv.
             agri_active = sum(
                 1
                 for s in self._active_states
-                if s.phase == TradePhase.IN_TRADE
+                if s is not state
+                and _holds_slot(s)
                 and getattr(s, "instrument", "") in AGRI_INSTRUMENTS
             )
             if agri_active >= agri_cfg.max_concurrent:
@@ -1737,7 +1874,8 @@ class EntryEngine:
                 subgroup_active = sum(
                     1
                     for s in self._active_states
-                    if s.phase == TradePhase.IN_TRADE
+                    if s is not state
+                    and _holds_slot(s)
                     and AGRI_SUBGROUPS.get(getattr(s, "instrument", ""), "") == this_subgroup
                 )
                 if subgroup_active >= agri_cfg.max_per_subgroup:
@@ -1843,6 +1981,9 @@ class EntryEngine:
         # ── Korrelasjonsgating ────────────────────────────────
         # Makro/swing/scalp behandles uavhengig i samme instrument: kun
         # posisjoner med SAMME horisont teller mot per-gruppe-taket.
+        # Både gruppe- og totaltaket teller åpne posisjoner og ordre som
+        # er sendt (`_holds_slot`) — ellers ser ikke to ordre i samme
+        # candle-runde hverandre. Staten selv telles aldri.
         this_horizon = (sig.get("horizon") or "SWING").upper()
         this_group = sig.get("correlation_group") or INSTRUMENT_GROUP.get(instr_name, "")
         corr_cfg = gs.get("correlation_config", {})
@@ -1856,7 +1997,7 @@ class EntryEngine:
                 if (
                     s_group == this_group
                     and s_horizon == this_horizon
-                    and s.phase == TradePhase.IN_TRADE
+                    and _holds_slot(s)
                     and s.signal_id != state.signal_id
                 ):
                     group_count += 1
@@ -1886,7 +2027,7 @@ class EntryEngine:
 
         # Total posisjonsgrense
         max_total = corr_cfg.get("max_total", 6)
-        total_active = sum(1 for s in self._active_states if s.phase == TradePhase.IN_TRADE)
+        total_active = sum(1 for s in self._active_states if s is not state and _holds_slot(s))
         if total_active >= max_total:
             log.info(
                 "[KORRELASJON] %s blokkert — %d/%d total posisjoner aktive (regime=%s).",

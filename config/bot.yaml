@@ -133,12 +133,32 @@ reloadable:
   #   min/max_sl_distance_frac: faktisk SL-avstand vs planlagt |alert−stop|
   #   check_rr_at_fill:         R:R fra fill-pris må nå horizon_min_rr
   #   max_same_direction_per_instrument: åpne posisjoner samme retning,
-  #     alle horisonter (SILVER SWING+MAKRO 4. sep = dobbel risiko, samme tese)
+  #     alle horisonter (SILVER SWING+MAKRO 4. sep = dobbel risiko, samme tese).
+  #     Sjekkes både når bekreftelsesvinduet åpnes og når ordren sendes
+  #     (2026-12-22: to horisonter bekreftet på samme candle ga 14
+  #     dobbeltposisjoner 5. sep–9. des, sist SPX500 SELL SCALP+SWING 9. des).
+  #     0 = av.
+  #   same_direction_priority: hvilken horisont som får ordren når flere
+  #     horisonter på samme instrument og retning bekreftes på SAMME candle.
+  #     Boten behandler symbolets signaler i denne rekkefølgen, så den første
+  #     i lista vinner — også når vinduene åpnes og bekreftes på samme candle.
+  #     Horisonter som ikke står her behandles sist, i feed-rekkefølge (makro,
+  #     scalp, swing); tom liste = feed-rekkefølge som før 2026-12-22.
+  #     Rekkefølgen er operatørens valg og kan endres her uten restart (SIGHUP):
+  #     - MAKRO sist: uten energi fra 4. sep har MAKRO snitt −0,21R (51
+  #       handler, 90 % intervall −0,40 til −0,02), SCALP +0,42R (21) og
+  #       SWING +0,32R (31). I de 10 samtidige SWING+MAKRO-parene ga
+  #       MAKRO-benene −4,70R og SWING-benene −0,38R.
+  #     - SWING foran SCALP: tallene skiller dem ikke (4 par, overlappende
+  #       intervaller). SWING står på megler-SL/TP og er ikke avhengig av at
+  #       boten er våken; SCALP-reglene (8-candle) krever våken bot, og
+  #       PC-en er ofte av.
   entry_guard:
     min_sl_distance_frac: 0.6
     max_sl_distance_frac: 1.5
     check_rr_at_fill: true
     max_same_direction_per_instrument: 1
+    same_direction_priority: [SWING, SCALP, MAKRO]
 
   # Per-horisont minimum R:R-gate. Synkronisert med generator-floors
   # (SetupConfig.min_rr_scalp=1.5, min_rr_swing=2.5) så bot ikke slipper
