@@ -24,6 +24,7 @@ from bedrock.bot.config import (
     ReloadableConfig,
     SpreadConfig,
     StartupOnlyConfig,
+    T1CheckConfig,
     diff_startup_only,
     load_bot_config,
     load_bot_config_from_yaml_string,
@@ -311,3 +312,17 @@ reloadable:
     assert cfg.reloadable.spread.sl_min_spread_mult_scalp == 1.5
     assert cfg.reloadable.spread.sl_min_spread_mult_swing == 2.0
     assert cfg.reloadable.spread.sl_min_spread_mult_makro == 2.0
+
+
+# ─────────────────────────────────────────────────────────────
+# T1CheckConfig — kontrollen av stoppen etter T1-salget
+# ─────────────────────────────────────────────────────────────
+
+
+def test_t1_check_cannot_ask_before_the_messages_are_out() -> None:
+    """Biblioteket sender meldinger én gang i sekundet. Med kortere ventetid
+    enn 2 s kunne boten spurt før megleren har fått stoppen, og sendt den på
+    nytt uten grunn."""
+    with pytest.raises(ValidationError):
+        T1CheckConfig(delay_sec=1)
+    assert T1CheckConfig(delay_sec=2).max_attempts == 3

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import gc
 import logging
+import math
 from collections.abc import Callable
 from itertools import pairwise
 from pathlib import Path
@@ -25,7 +26,10 @@ from typing import Any
 from unittest.mock import MagicMock, call
 
 import pytest
-from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOAAccountAuthReq
+from ctrader_open_api.messages.OpenApiMessages_pb2 import (
+    ProtoOAAccountAuthReq,
+    ProtoOAReconcileReq,
+)
 from pydantic import ValidationError
 from twisted.internet.error import ConnectionDone
 from twisted.logger import globalLogPublisher
@@ -561,6 +565,104 @@ def test_first_fatal_exit_code_wins(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(bot._reconnect_times) == 5, "frakobling under avslutning teller ikke"
     stops = [c for c in reactor.callLater.call_args_list if c.args[1] == reactor.stop]
     assert len(stops) == 1
+
+
+# ─────────────────────────────────────────────────────────────
+# Avstemming på bestilling, og hvor fersk kursen er
+# ─────────────────────────────────────────────────────────────
+
+
+def test_ordered_reconcile_goes_out_after_the_delay(rig: Rig) -> None:
+    """Boten vil vite hva megleren har noen sekunder etter et salg. Gitt en
+    bestilt avstemming om 3 s: den går ut da (pluss inntil ett sekund, som er
+    takten biblioteket sender i), én gang."""
+    rig.login()
+    before = len(rig.broker.of_kind(ProtoOAReconcileReq))
+
+    rig.bot.send_reconcile_in(3)
+    rig.run(2.75)
+    assert len(rig.broker.of_kind(ProtoOAReconcileReq)) == before
+
+    rig.run(2)
+    assert len(rig.broker.of_kind(ProtoOAReconcileReq)) == before + 1
+
+
+def test_a_second_order_postpones_the_reconcile_that_is_waiting(rig: Rig) -> None:
+    """To posisjoner tar T1 rett etter hverandre, og begge vil ha en
+    avstemming. Svaret gjelder begge. Forventet: én avstemming, 3 s etter den
+    siste bestillingen. Når den er gått ut, kan en ny bestilles."""
+    rig.login()
+    before = len(rig.broker.of_kind(ProtoOAReconcileReq))
+
+    rig.bot.send_reconcile_in(3)
+    rig.run(2)
+    rig.bot.send_reconcile_in(3)
+    rig.run(2.75)
+    assert len(rig.broker.of_kind(ProtoOAReconcileReq)) == before
+
+    rig.run(10)
+    assert len(rig.broker.of_kind(ProtoOAReconcileReq)) == before + 1
+
+    rig.bot.send_reconcile_in(3)
+    rig.run(5)
+    assert len(rig.broker.of_kind(ProtoOAReconcileReq)) == before + 2
+
+
+def test_ordered_reconcile_does_not_disturb_a_new_login(rig: Rig) -> None:
+    """Forbindelsen faller før den bestilte avstemmingen går ut. Forventet:
+    ingenting sendes før innloggingen på den nye forbindelsen, og boten
+    avstemmer der uansett."""
+    rig.login()
+    rig.bot.send_reconcile_in(3)
+    rig.transport.lost(ConnectionDone())
+
+    rig.run_until(_logged_in_on_second_connection(rig), timeout=30)
+    rig.run(60)
+
+    assert rig.broker.sent_before_login(rig.transport) == []
+    assert rig.broker.of_kind(ProtoOAReconcileReq, conn=2)
+    assert rig.fatal == []
+
+
+def test_quote_is_as_old_as_its_last_move(rig: Rig) -> None:
+    """Kursen rører seg, og står så stille mens megleren fortsetter å sende
+    den. Forventet: alderen regnes fra den siste bevegelsen, også når bare
+    bid eller ask endret seg. Et symbol uten kurs er uendelig gammelt."""
+    rig.login()
+    for quote in [(108_520, 108_530), (108_521, 108_530), (108_521, 108_531)]:
+        rig.run(100)
+        assert rig.bot.quote_age_sec(1) >= 90
+        rig.broker.quotes[1] = quote
+        rig.run(10)
+        assert rig.bot.quote_age_sec(1) <= 10
+    assert rig.bot.quote_age_sec(999) == math.inf
+
+
+def test_quote_repeated_at_login_is_not_a_new_quote(rig: Rig) -> None:
+    """Markedet stenger mens boten er frakoblet, på en annen kurs enn den
+    boten så sist. Ved innlogging sender megleren siste kurs på nytt, én gang
+    per abonnement. Forventet: boten kjenner kursen, men regner den ikke som
+    ny før den rører seg, og hvert symbol for seg. Ellers ville den handlet
+    på den i et stengt marked."""
+    rig.login()
+    rig.broker.quotes[1] = (108_520, 108_530)
+    rig.run(10)
+    assert rig.bot.quote_age_sec(1) <= 10
+
+    rig.broker.quotes = {1: (108_600, 108_610), 2: (4_221_800, 4_226_000)}
+    rig.broker.spot_interval = None
+    rig.transport.lost(ConnectionDone())
+    rig.run_until(_logged_in_on_second_connection(rig), timeout=30)
+    rig.run(60)
+    assert rig.bot.last_bid[1] == pytest.approx(1.086)
+    assert rig.bot.last_bid[2] == pytest.approx(42.218)
+    assert [rig.bot.quote_age_sec(sid) for sid in (1, 2)] == [math.inf, math.inf]
+
+    rig.broker.quotes[1] = (108_601, 108_610)
+    rig.broker.send_quote(rig.transport)
+    rig.run(1)
+    assert rig.bot.quote_age_sec(1) <= 1
+    assert rig.bot.quote_age_sec(2) == math.inf
 
 
 # ─────────────────────────────────────────────────────────────

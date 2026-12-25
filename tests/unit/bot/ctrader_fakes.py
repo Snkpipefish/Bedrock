@@ -327,6 +327,10 @@ class FakeBroker:
         # Ekstra forsinkelse på «ikke innlogget»-svar (svar ute av rekkefølge).
         self.not_authorized_delay = 0.0
         self.spot_interval: float | None = 10.0
+        # Siste kurs per symbol (bid, ask). Megler sender dem hvert
+        # `spot_interval` sekund, og én gang for hvert abonnement, også når
+        # markedet er stengt (`spot_interval` None).
+        self.quotes = {1: (108_500, 108_510)}
         self.received: list[Received] = []
         self._spot_loops: dict[int, task.LoopingCall] = {}
 
@@ -448,6 +452,10 @@ class FakeBroker:
         if kind in self.silent:
             return
         tr.deliver(self._normal_response(payload), mid)
+        if kind in (ProtoOASubscribeSpotsReq, ProtoOASubscribeLiveTrendbarReq):
+            wanted = payload.symbolId if kind is ProtoOASubscribeSpotsReq else [payload.symbolId]
+            for symbol_id in self.quotes.keys() & set(wanted):
+                self.send_quote(tr, symbol_id)
 
     def _normal_response(self, payload: Any) -> Any:
         if isinstance(payload, ProtoOATraderReq):
@@ -492,6 +500,13 @@ class FakeBroker:
         return res
 
     # ── spot-strøm ──
+    def send_quote(self, tr: FakeTransport, symbol_id: int = 1) -> None:
+        ev = ProtoOASpotEvent()
+        ev.ctidTraderAccountId = ACCOUNT_ID
+        ev.symbolId = symbol_id
+        ev.bid, ev.ask = self.quotes[symbol_id]
+        tr.deliver(ev)
+
     def _start_spots(self, tr: FakeTransport) -> None:
         if self.spot_interval is None or tr.number in self._spot_loops:
             return
@@ -502,12 +517,8 @@ class FakeBroker:
                 return
             # Spot-strømmen fortsetter selv om konto-sesjonen droppes
             # (observert 12. des 2026: spot kom i to timer etter 2164).
-            ev = ProtoOASpotEvent()
-            ev.ctidTraderAccountId = ACCOUNT_ID
-            ev.symbolId = 1
-            ev.bid = 108_500
-            ev.ask = 108_510
-            tr.deliver(ev)
+            for symbol_id in self.quotes:
+                self.send_quote(tr, symbol_id)
 
         loop = task.LoopingCall(_tick)
         loop.clock = self.clock

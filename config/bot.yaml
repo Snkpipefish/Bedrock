@@ -158,7 +158,9 @@ reloadable:
   #     avstemming mot megler, og plassen den holdt frigjøres. Skjer når
   #     forbindelsen faller i sekundet etter sending. Fill kommer normalt
   #     innen 1–2 s, og første avstemming etter et brudd etter 20–35 s.
-  #     Har megler posisjonen, tas den over uansett alder.
+  #     Har megler posisjonen, tas den over uansett alder. Samme frist
+  #     gjelder en lukking boten har bedt om: står posisjonen fortsatt hos
+  #     megler etterpå, tas den over igjen.
   entry_guard:
     min_sl_distance_frac: 0.6
     max_sl_distance_frac: 1.5
@@ -194,6 +196,22 @@ reloadable:
   # Trailing-stop fallback (brukes hvis group_params mangler verdi)
   trail:
     default_atr_mult: 1.5
+
+  # Kontroll hos megler etter T1-salget (2026-12-25): stoppen og trailingen
+  # til resten sendes i samme øyeblikk som salget, og 22. des slo de aldri
+  # inn (SILVER #17806440). Boten spør megleren hva den har, og sender
+  # stoppen på nytt hvis den mangler.
+  #   delay_sec:         sekunder fra salget, og fra hvert nytt forsøk, til
+  #                      boten spør
+  #   max_attempts:      forsøk på rad før neste candle eller faste avstemming
+  #                      (15 min) tar over
+  #   max_quote_age_sec: har kursen passert stoppen, lukkes resten — men
+  #                      ikke når kursen har stått stille lenger enn dette,
+  #                      eller helt siden innloggingen (stengt marked)
+  t1_check:
+    delay_sec: 3
+    max_attempts: 3
+    max_quote_age_sec: 60
 
   # Lukkinger boten gikk glipp av (2026-12-22): megler lukker en posisjon
   # mens bot-prosessen er nede, og linja i signal_log blir stående åpen.

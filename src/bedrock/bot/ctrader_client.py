@@ -67,6 +67,7 @@ Callbacks (alle valgfrie, default = no-op):
 from __future__ import annotations
 
 import logging
+import math
 import os
 import sys
 import time
@@ -469,6 +470,12 @@ class CtraderClient:
         self._last_spot_time: float | None = None
         self._last_spot_per_sid: dict[int, float] = {}
         self._symbol_silent_logged: set[int] = set()
+        # Siste bid og ask per symbol etter innlogging, og når en av dem sist
+        # endret seg (`quote_age_sec`).
+        self._quotes_since_login: dict[tuple[int, str], int] = {}
+        self._quote_moved_at: dict[int, float] = {}
+        # Avstemmingen `send_reconcile_in` har bestilt (IDelayedCall).
+        self._ordered_reconcile: Any = None
         self._heartbeat_loop: task.LoopingCall | None = None
         self._reconcile_loop: task.LoopingCall | None = None
         self._watchdog_loop: task.LoopingCall | None = None
@@ -890,6 +897,27 @@ class CtraderClient:
         req.ctidTraderAccountId = self._creds.account_id
         self.send(req)
 
+    def send_reconcile_in(self, delay_sec: float) -> None:
+        """Be om en avstemming om `delay_sec` sekunder. Venter det alt en,
+        skyves den i stedet: svaret gjelder alle posisjonene. Er kontoen ikke
+        innlogget da, sendes den ikke; innloggingen avstemmer selv."""
+        if self._ordered_reconcile is not None and self._ordered_reconcile.active():
+            self._ordered_reconcile.reset(delay_sec)
+            return
+        self._ordered_reconcile = reactor.callLater(  # type: ignore[attr-defined]
+            delay_sec, self.send_reconcile
+        )
+
+    def quote_age_sec(self, symbol_id: int) -> float:
+        """Sekunder siden kursen på symbolet sist rørte seg (uendelig når den
+        ikke har rørt seg etter innlogging).
+
+        Megleren sender siste kurs på nytt når boten logger inn, også når
+        markedet er stengt. At det kommer en kurs, betyr derfor ikke at den er
+        ny."""
+        moved_at = self._quote_moved_at.get(symbol_id)
+        return math.inf if moved_at is None else time.time() - moved_at
+
     def request_historical_bars(
         self, symbol_id: int, period: int = M15_PERIOD, bars_back: int = 50
     ) -> None:
@@ -1105,6 +1133,8 @@ class CtraderClient:
 
     def _on_symbols_list(self, res: Any) -> None:
         log.info("[SYMBOLER] Mottok %d symboler", len(res.symbol))
+        self._quotes_since_login.clear()
+        self._quote_moved_at.clear()
 
         # Bygg oppslagstabell: ticker → instrument-navn
         ticker_to_instr: dict[str, str] = {}
@@ -1355,6 +1385,12 @@ class CtraderClient:
             self.last_bid[sid] = event.bid / (10**digits)
         if event.HasField("ask"):
             self.last_ask[sid] = event.ask / (10**digits)
+        for side in ("bid", "ask"):
+            if event.HasField(side):
+                price = getattr(event, side)
+                if self._quotes_since_login.get((sid, side), price) != price:
+                    self._quote_moved_at[sid] = now
+                self._quotes_since_login[(sid, side)] = price
 
         if sid in self.last_bid and sid in self.last_ask:
             spread = self.last_ask[sid] - self.last_bid[sid]

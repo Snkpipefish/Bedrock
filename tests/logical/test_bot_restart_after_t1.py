@@ -129,14 +129,16 @@ def test_break_even_is_kept_when_the_broker_refused_it_before_the_restart(bot: B
 
 
 def test_missing_stop_after_t1_is_restored_without_target(bot: Bot) -> None:
-    """Megleren har ingen stopp på resten. Forventet: stoppen fra loggen
+    """Megleren har ingen stopp på resten. Forventet: stoppen fra T1-salget
     settes med trailing, og målet legges ikke på."""
     take_t1(bot)
+    stop = bot.broker.stop
     bot.broker.stop, bot.broker.target, bot.broker.trailing = 0.0, 0.0, False
 
     fresh = bot.restart()
 
-    assert fresh.broker.amends[-1] == {"stop": STOP, "target": None, "trailing": True}
+    assert fresh.broker.stop == pytest.approx(stop)
+    assert (fresh.broker.target, fresh.broker.trailing) == (0.0, True)
     fresh.candle(T1 + 5 * PIP)
     assert fresh.broker.sales == [VOLUME // 2]
 

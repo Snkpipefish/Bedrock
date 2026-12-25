@@ -255,6 +255,8 @@ class EntryGuardConfig(BaseModel):
       reconcile etter et brudd kommer etter 20–35 s, så verdien må ligge
       under det for at plassen skal frigjøres da og ikke 15 min senere.
       Viser svaret at megler HAR posisjonen, har alderen ingen betydning.
+      Samme frist gjelder når boten har bedt megler lukke en posisjon: står
+      den fortsatt i lista etterpå, tas den over igjen.
     """
 
     min_sl_distance_frac: float = 0.6
@@ -331,6 +333,31 @@ class TrailConfig(BaseModel):
     """Trailing-stop fallback (reloadable). Group-spesifikke verdier i `group_params`."""
 
     default_atr_mult: float = 1.5
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class T1CheckConfig(BaseModel):
+    """Kontroll hos megler etter T1-salget (reloadable).
+
+    Break-even-stoppen og trailingen til resten sendes i samme øyeblikk som
+    salget. 22. des 2026 (SILVER #17806440) slo de aldri inn, og det gamle
+    målet lukket resten. Boten spør derfor megleren hva den har, og retter
+    det som mangler — se `ExitEngine._secure_rest_after_t1`.
+
+    - delay_sec: ventetid fra salget, og fra hvert nytt forsøk, til boten
+      spør. Biblioteket sender meldinger én gang i sekundet, så kortere enn
+      2 s kan være før megleren har behandlet dem.
+    - max_attempts: forsøk på rad før det overlates til neste candle og de
+      faste avstemmingene hvert 15. minutt.
+    - max_quote_age_sec: har kursen stått stille lenger, eller helt siden
+      innloggingen, lukker boten ikke resten på den. Da er markedet trolig
+      stengt, og lukkingen ville blitt avvist.
+    """
+
+    delay_sec: float = Field(default=3, ge=2)
+    max_attempts: int = Field(default=3, ge=1)
+    max_quote_age_sec: float = Field(default=60, gt=0)
 
     model_config = ConfigDict(extra="forbid")
 
@@ -494,6 +521,7 @@ class ReloadableConfig(BaseModel):
     weekend: WeekendConfig = Field(default_factory=WeekendConfig)
     monday_gap: MondayGapConfig = Field(default_factory=MondayGapConfig)
     trail: TrailConfig = Field(default_factory=TrailConfig)
+    t1_check: T1CheckConfig = Field(default_factory=T1CheckConfig)
     orphan_close: OrphanCloseConfig = Field(default_factory=OrphanCloseConfig)
     entry_guard: EntryGuardConfig = Field(default_factory=EntryGuardConfig)
     agri: AgriConfig = Field(default_factory=AgriConfig)
