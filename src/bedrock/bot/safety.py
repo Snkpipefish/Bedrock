@@ -58,6 +58,11 @@ DEFAULT_DAILY_LOSS_STATE_PATH = Path.home() / "bedrock" / "data" / "bot" / "dail
 
 # Kalles med (forrige_dato, ny_dato) ved midnatt timezone.utc. Typisk bruk:
 # comms.py committer gårsdagens trade-log.
+#
+# Kontrakt: callbacken kjører FØR telleren nullstilles og ser gårsdagens
+# dato og tap. Den skal ikke bokføre tap: `add_loss`/`adjust_loss` kalt
+# herfra havner på gårsdagens teller, som nullstilles straks etterpå, og
+# beløpet teller ikke på den nye dagen (logges som advarsel).
 DayRolloverCallback = Callable[[date, date], None]
 
 
@@ -112,6 +117,14 @@ class SafetyMonitor:
         today = datetime.now(timezone.utc).date()
         self._state = _PersistedState(date=today, daily_loss=0.0)
         self._load_state()
+        # Datoen candle-løkka sist fikk meldt som ny dag fra
+        # `reset_daily_loss_if_new_day()`. `add_loss`/`adjust_loss` kan
+        # rulle datoen før candle-løkka rekker det (oppvåkning etter søvn
+        # over UTC-midnatt); neste kall derfra skal likevel gi True én gang.
+        self._reported_date: date = self._state.date
+        # Satt mens on_rollover-callbacken kjører — en callback som kaller
+        # inn hit igjen skal ikke starte en ny rullering.
+        self._in_rollover: bool = False
 
         # Flagg satt av andre lag
         self.server_frozen: bool = False
@@ -137,12 +150,20 @@ class SafetyMonitor:
     def add_loss(self, amount: float) -> None:
         """Legg til et tap (positivt tall) til dagens akkumulasjon.
 
+        Datoen rulles først: er UTC-datoen nyere enn tellerens, nullstilles
+        telleren til ny dato FØR tapet legges til. Uten dette havnet tap
+        som ble bokført etter søvn over UTC-midnatt på gårsdagens teller,
+        og første candle etterpå slettet dem (21. sep og 15. okt 2026:
+        grensen passert ved oppvåkning, likevel 6 og 3 nye handler).
+
         Persisteres til disk umiddelbart slik at botrestart midt i en
         tapsdag ikke "glemmer" oppsamlet tap.
         """
         if amount < 0:
             log.warning("[SAFETY] add_loss fikk negativ verdi %s — ignoreres", amount)
             return
+        self._roll_date_if_new_day()
+        self._warn_if_in_rollover("add_loss", amount)
         self._state.daily_loss += amount
         self._save_state()
 
@@ -151,33 +172,78 @@ class SafetyMonitor:
 
         Brukes når et estimert tap (bot-initiert lukking, logget før
         cTrader-dealen kom) erstattes av ekte deal-PnL: delta = ekte −
-        estimert. Klampes til ≥ 0. Persisteres umiddelbart.
+        estimert. Datoen rulles først, som i `add_loss`. Klampes til ≥ 0.
+        Persisteres umiddelbart.
         """
         if delta == 0:
             return
+        self._roll_date_if_new_day()
+        self._warn_if_in_rollover("adjust_loss", delta)
         self._state.daily_loss = max(0.0, self._state.daily_loss + delta)
         self._save_state()
 
     def reset_daily_loss_if_new_day(self) -> bool:
-        """Sjekk om dagens dato er forskjellig fra state-dato; resett hvis så.
+        """Candle-løkkas dagskifte-sjekk: nullstill hvis ny UTC-dato.
 
-        Returnerer True hvis det ble rollet over. Kaller da
-        `on_rollover(prev_date, new_date)` BEFORE state resettes til 0,
-        slik at callback kan bruke gårsdagens dato til commit-melding.
+        Returnerer True én gang per ny dato — også når `add_loss` eller
+        `adjust_loss` alt har rullet datoen. Da røres ikke telleren her,
+        men kalleren (entry.py) får fortsatt beskjed, så loggvinduet for
+        «Grense passert» åpnes for den nye dagen. `on_rollover` og
+        [RESET]-linja kommer én gang per datoskifte, fra den som oppdager
+        det (se `_roll_date_if_new_day`).
         """
+        self._roll_date_if_new_day()
+        if self._state.date <= self._reported_date:
+            return False
+        self._reported_date = self._state.date
+        return True
+
+    def _roll_date_if_new_day(self) -> None:
+        """Nullstill telleren til dagens UTC-dato hvis den er nyere enn
+        tellerens. Felles for `add_loss`, `adjust_loss` og candle-løkka.
+
+        Kaller `on_rollover(prev_date, new_date)` FØR state resettes til
+        0, slik at callback kan bruke gårsdagens dato til commit-melding.
+        Klokke stilt bakover (dato eldre enn tellerens) gir ingen
+        nullstilling.
+        """
+        if self._in_rollover:
+            return
         today = datetime.now(timezone.utc).date()
         if today <= self._state.date:
-            return False
+            return
         prev_date = self._state.date
         # Kall hook FØR state resettes — callback kan trenge gammel dato
+        self._in_rollover = True
         try:
             self._on_rollover(prev_date, today)
         except Exception:
             log.exception("[SAFETY] on_rollover-callback kastet — fortsetter reset")
+        finally:
+            self._in_rollover = False
         self._state = _PersistedState(date=today, daily_loss=0.0)
+        # Den nye datoen er ikke meldt til candle-løkka ennå: meldt dato
+        # skal aldri ligge foran datoen det nettopp ble rullet fra.
+        self._reported_date = min(self._reported_date, prev_date)
         self._save_state()
         log.info("[RESET] Daglig tap nullstilt for %s", today.isoformat())
-        return True
+
+    def _warn_if_in_rollover(self, caller: str, amount: float) -> None:
+        """Advar når et tap bokføres fra on_rollover-callbacken.
+
+        Callbacken kjører før telleren nullstilles (se
+        `DayRolloverCallback`), så beløpet havner på gårsdagens teller og
+        forsvinner i nullstillingen rett etterpå.
+        """
+        if not self._in_rollover:
+            return
+        log.warning(
+            "[SAFETY] %s(%s) kalt fra on_rollover-callbacken — føres på telleren "
+            "for %s, som nullstilles straks. Beløpet teller ikke på den nye dagen.",
+            caller,
+            amount,
+            self._state.date.isoformat(),
+        )
 
     # ─────────────────────────────────────────────────────────
     # Daily-loss limit-beregning
