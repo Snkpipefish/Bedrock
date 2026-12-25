@@ -2,6 +2,93 @@
 
 ## Session log (most recent first)
 
+### 2026-12-25 (c) — stoppen etter T1 rettet: resten får den innen sekunder
+
+**Hva:** Operatør godkjente («Rett den først»). Hull 1 fra økten under er
+lukket. Rettingen er på main, men **boten som går nå (startet 11:11:23)
+har gammel kode**. Ved neste start gjelder alle tre T1-rettingene.
+
+**Commits:**
+- `e84862d` en test som var rød hver fredag kl. 19–24, fordi
+  helge-strammingen går på ekte klokke.
+- `3169f89` felles testrigg, `tests/logical/bot_rig.py`: ekte
+  EntryEngine og ExitEngine mot en liten megler med én posisjon.
+- `3be6a4c` rettingen. Tre sekunder etter T1-salget spør boten megleren
+  hva den har. `_secure_rest_after_t1` sammenligner stopp og mål ved hver
+  avstemming, også den første etter brudd og omstart, og sender stoppen
+  på nytt når den mangler (høyst tre forsøk på rad, alle kontrollert).
+  Har kursen passert en stopp megleren ikke har, lukkes resten. En
+  posisjon boten nettopp har bedt megleren lukke, tas ikke over på nytt.
+  Terskler: `t1_check` i `bot.yaml`. Loggen: `[T1-STOPP]`.
+
+**Valg som ikke er opplagte:**
+- Hvorfor megleren ikke tok imot stoppen 22. des, er ikke bevist, for
+  feilsvar ble ikke logget før `bdb15f9`. Derfor spør boten hva megleren
+  har, i stedet for å sende på nytt i blinde.
+- Megleren sender siste kurs på nytt for hvert abonnement ved
+  innlogging, også i stengt marked. En kurs er derfor fersk først når den
+  har *endret seg* etter innloggingen (`quote_age_sec`). Uten det ville
+  boten bedt om å lukke resten i helga, fått avslag og ført tap som ikke
+  fantes.
+- Et trail-nivå kursen alt har passert, forkastes bare for resten etter
+  T1. Før T1 kunne regelen løsnet en stopp operatøren har flyttet for
+  hånd.
+
+**Kontrollert:** 940 bot-tester grønne, også med klokka satt til fredag
+kveld, ruff og pyright rene, 56 av 56 innlagte feil avsløres. Simulator
+med hele boten, 12 løp der megleren avviser stoppen under salget (165
+posisjoner, 17 T1-salg, 8 omstarter): gammel kode ga ingen av de 17
+restene riktig stopp innen ett minutt, 14 ventet opptil 15 minutter og 3
+ble tatt av det gamle målet. Ny kode: 13 innen 10 s, og de 4 med tapt svar
+innen 60 s. Fire fredagskvelder og to løp med dårlig nett uten nye avvik.
+To runder med til sammen sju granskere og sju etterprøvere: det første
+runde fant, er rettet, og andre runde fant ingen feil innført av
+rettingen. I over 9 000 tilfeldige forløp sender boten det samme som før
+før T1 og for MAKRO. Tørrkjørt på de fire ekte posisjonene: tatt over som
+i dag, ingen kall sendt, loggen urørt.
+
+**Se etter ved neste T1-salg:** `[T1-STOPP] … megler har stoppen … og ikke
+noe mål` ca. 4 s etter salget. Står det `Sendt på nytt`, avviste megleren
+den første, og `[ORDRE FEIL]` sier hvorfor.
+
+**Kjente hull (ikke rettet, egne oppgaver):**
+1. **Trail-avstanden for resten etter T1 krymper** (siden `a7829fd`,
+   13. mai). `_update_trail` sender stoppen med trailing på hver candle,
+   også når den er uendret, og megleren ser ut til å måle avstanden på
+   nytt fra kursen akkurat da. Sett én gang: BRENT #17670201 9. nov sto
+   stille på 90,81 fra 20:42:30 og begynte å følge kursen igjen 20:45:01,
+   rett etter at boten sendte den. Simulert lever en SWING-rest ca. 4
+   timer i stedet for ca. 20. Med trend koster det gevinst, i motgang
+   sparer det litt. Forslag, prøvd av to etterprøvere: ikke send når
+   stoppen er uendret og `stop_confirmed`, og regn den som bekreftet bare
+   når megleren også har trailing på. SCALP trailet før T1 trenger egen
+   løsning.
+2. **ATR(1H) mangler på mandager.** Boten henter 50 klokketimer
+   1H-historikk; etter en helg er det færre enn de 15 candlene som
+   trengs. SWING-resten trailes da med ATR(15m), ca. halv avstand. Samme i
+   ca. 50 s etter hver innlogging. Har ikke rammet noen ennå. Forslag:
+   hent 120 timer, og behold forrige ATR til den nye er klar.
+   Mandag-gap-sperren leser samme candles og må vurderes samtidig.
+3. **Inngang på feil side av stoppen:** 7 av 579 handler, sist 8. okt
+   (US100 #17260987), til sammen −253 NOK; ingen av de 30 ordrene siden
+   9. nov. `_passes_fill_guard` og `risk_per_unit` måler bare avstanden
+   (abs). Ca. 3 linjer og en test.
+4. **T1 glemmes når en rest tas over for andre gang** etter en lukking
+   megleren avviste: `_log_reconcile_opened` skriver `t1: None` og ingen
+   `t1_sale` på den nye linja. Ikke sett i journalen.
+5. **Testene på GitHub har ikke kjørt siden 7. juli.** CI stopper på
+   formatkontrollen: den henter nyeste ruff (0.17.8), her brukes 0.15.12,
+   og den nye vil formatere fem filer annerledes. Lås versjonen i
+   `pyproject.toml`; testene kan ha egne feil der når de kjører igjen.
+6. Hull 2–7 i økten under står igjen.
+
+**Rapporten** er oppdatert: rettingen er ført opp, og hull 1 og 3 står
+under «Dette står igjen».
+
+**Neste:** omstart av boten (krever ja fra operatør). Så hull 1 over, og
+trinn 3 (candle-close fra siste bid, én bar per sesjon med
+skyggekjøring). Åpent fra 21. des: restart av `bedrock-server` (sudo).
+
 ### 2026-12-25 (b) — omstart etter T1 rettet: resten selges ikke på nytt
 
 **Hva:** Operatør godkjente («Ja, rett den»). Hull 2 og 3 fra økten under
@@ -49,16 +136,11 @@ omstart mens en rest sto åpen. Delsalg er sjeldne fordi målet hos megler
 dekker hele volumet; det tar som regel alt før candlen lukker.
 
 **Kjente hull (ikke rettet, egne oppgaver):**
-1. **Stoppen etter T1 ser ut til å bli avvist når den sendes i samme
-   øyeblikk som T1-salget.** SILVER #17806440 22. des 05:00: halvparten
-   solgt, men stopp og trailing slo aldri inn, og det gamle målet tok
-   resten 05:05. OIL BRENT 9. nov gikk bra. Ikke bevist, for feilsvar ble
-   ikke logget før `bdb15f9`; neste T1-salg viser `[ORDRE FEIL]` eller
-   `[RECONCILE-AVVIK]`. I dag kommer riktig stopp først på neste candle,
-   opptil 15 minutter senere. Har kursen alt passert den da, avvises den
-   igjen, og resten lukkes først candlen etter (sett i simulatoren).
-   Forslag: send den på nytt når salget er bekreftet, og lukk resten hvis
-   kursen alt er forbi.
+1. ~~**Stoppen etter T1 ser ut til å bli avvist når den sendes i samme
+   øyeblikk som T1-salget.**~~ — rettet i `3be6a4c` (se innlegget over).
+   SILVER #17806440 22. des 05:00: halvparten solgt, men stopp og trailing
+   slo aldri inn, og det gamle målet tok resten 05:05. OIL BRENT 9. nov
+   gikk bra.
 2. GOLD #17777623 og US100 #17809583 har linjer fra gammel kode uten
    `trail_atr_mult`. Etter en omstart trailes de med reserveverdien i
    `bot.yaml` (gull 3,5 i stedet for 4,0, indekser 2,8 i stedet for 3,5).
@@ -78,10 +160,7 @@ dekker hele volumet; det tar som regel alt før candlen lukker.
 **Rapporten** er oppdatert under «Gjennomført 25. desember»: de to
 rettingene er ført opp, og hull 1 står som gjenstående.
 
-**Neste:** hull 1 (stoppen som sendes sammen med T1-salget), så trinn 3
-(candle-close fra siste bid, én bar per sesjon med skyggekjøring). Boten
-må startes på nytt før rettingene gjelder. Åpent fra 21. des: restart av
-`bedrock-server` (sudo).
+**Neste:** hull 1 ble valgt og er rettet, se innlegget over.
 
 ### 2026-12-25 — trinn 2 gjennomført: de seks botfeilene rettet, boten restartet
 
@@ -141,7 +220,7 @@ samme bokføring av de åtte foreldreløse linjene som backfill-skriptet.
    dagstelleren (forsiktig retning).
 5. `[RECONCILE-TP]` kan få for mange desimaler hvis avstemmingen kommer
    før symboldetaljene. Fyll-vakten bruker abs() og ser ikke at stoppen
-   ligger på feil side av kursen.
+   ligger på feil side av kursen (tall i hull 3 i det øverste innlegget).
 6. Helgene der megler tar imot og lukker straks gir like mange omstarter
    som før (reconnect-budsjettet er uendret).
 
@@ -1360,17 +1439,18 @@ Verifikasjon: pyright 0/0, ruff clean, **pytest 2929/2929 grønt** (5 min).
   Loggen stemmer med kontoen på øret fra 9. nov. Risiko per handel
   0,5 / 0,25 / 0,125 % (`36d9b30`).
 - **Bot (2026-12-25):** trinn 1 og 2 i tiltakslista er i drift. Boten
-  kjører `1e24f5c` (startet 11:11:23). `ead29ed` og `a2caa9a` ligger på main og
-  tas i bruk ved neste start. Skjermvarsel når boten ikke avstemmer
+  kjører `1e24f5c` (startet 11:11:23). De tre T1-rettingene `ead29ed`,
+  `a2caa9a` og `3be6a4c` ligger på main og tas i bruk ved neste start.
+  Skjermvarsel når boten ikke avstemmer
   (`bedrock-bot-watch.timer`) eller blir liggende død (`OnFailure`),
   nattlig kopi av handelsloggen til `~/bedrock-backup`, feed-arkiv i
   `data/_meta/feed_archive/`. Neste token-utløp ca. 11. jan 2027 kl. 10:53
   er første ekte prøve av ny innlogging.
 - **Grunnfeil funnet, ikke rettet (trinn 3–5):** flere D1-rader per dag
   (ATR 0,60 av ekte), live-candles close = low, oppetid ca. 30 %. Score og
-  nivåer viser ingen målbar kant på 1–10 dager. I tillegg: stoppen som
-  sendes i samme øyeblikk som T1-salget, ser ut til å bli avvist. Rapport
-  og tiltaksliste:
+  nivåer viser ingen målbar kant på 1–10 dager. I tillegg krymper
+  trail-avstanden for resten etter T1 (hull 1 i økten 2026-12-25 (c)).
+  Rapport og tiltaksliste:
   https://claude.ai/artifact/SfrjfjyRhnVBx25RwgMzz3
 - **Drift (2026-12-21):** Comtrade-henteren skrevet om til ett kall per
   måned etter API-endring hos UN (`0291e37`); data til og med aug 2026.
@@ -1947,11 +2027,13 @@ ferdig og 12.6-rebalansering er gjort.
 
 ## Open questions to user
 
-### Session 2026-12-25 (b) — omstart etter T1
+### Session 2026-12-25 (c) — etter T1-rettingene
 
-- **Rette stoppen som sendes sammen med T1-salget, før boten startes på
-  nytt?** I dag kommer riktig stopp først på neste candle (hull 1 i
-  innlegget). Liten endring i samme funksjon. Anbefalt som neste steg.
+- **Starte boten på nytt nå?** De tre T1-rettingene gjelder først da.
+  Utenom krypto er markedet stengt til søndag kveld 27. des. Anbefalt.
+- **Skal resten etter T1 holde trail-avstanden signalet ber om?** I dag
+  krymper den for hver candle (hull 1 i innlegget). Rettingen er liten,
+  men vinnere holdes lenger. Anbefalt som neste steg.
 
 ### Session 2026-12-22 — trinn 1
 
