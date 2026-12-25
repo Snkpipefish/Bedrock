@@ -293,15 +293,41 @@ class ExitEngine:
                     old_sl = state.stop_price
                     tighter_sl = self._round_price(state.symbol_id, tighter_sl)
                     state.stop_price = tighter_sl
-                    self._client.amend_sl_tp(position_id=state.position_id, stop_loss=tighter_sl)
-                    log.info(
-                        "[WEEKEND] %s SL strammet: %.5f → %.5f (%.1f×ATR(D1)=%.5f)",
-                        state.signal_id,
-                        old_sl,
-                        tighter_sl,
-                        self._config.weekend.sl_atr_mult,
-                        weekend_atr,
+                    # Før T1 må TP følge med: megleren fjerner take-profit
+                    # når amenden bare har SL (se `_tp_for_sl_amend`).
+                    keep_tp = self._tp_for_sl_amend(state, close)
+                    sent = self._client.amend_sl_tp(
+                        position_id=state.position_id,
+                        stop_loss=tighter_sl,
+                        take_profit=keep_tp,
                     )
+                    if sent is None:
+                        # `amend_sl_tp` gir None når kallet ikke gikk ut
+                        # (klienten er ikke klar / kontoen ikke innlogget).
+                        # Helge-amenden sendes bare én gang, så si fra.
+                        log.warning(
+                            "[WEEKEND] %s helge-stopp IKKE sendt til megler: "
+                            "%.5f → %.5f (%.1f×ATR(D1)=%.5f). Megleren har "
+                            "fortsatt den gamle stoppen; boten stenger selv "
+                            "hvis en candle lukker forbi den nye.",
+                            state.signal_id,
+                            old_sl,
+                            tighter_sl,
+                            self._config.weekend.sl_atr_mult,
+                            weekend_atr,
+                        )
+                    else:
+                        log.info(
+                            "[WEEKEND] %s SL strammet: %.5f → %.5f (%.1f×ATR(D1)=%.5f), %s",
+                            state.signal_id,
+                            old_sl,
+                            tighter_sl,
+                            self._config.weekend.sl_atr_mult,
+                            weekend_atr,
+                            f"sendt med TP={keep_tp:.5f}"
+                            if keep_tp is not None
+                            else "sendt uten TP",
+                        )
 
             gp = self._config.group_params.get(get_group_name(state.instrument or ""))
             if gp is None:
@@ -426,11 +452,16 @@ class ExitEngine:
             ):
                 if progress > timeout_partial_pct:
                     base_trail = self._resolve_trail_mult(state, hcfg, rules, gp)
+                    # Trail-amenden har ingen egen logglinje. Si her hvilken
+                    # TP den får med (samme svar som `_update_trail` henter).
+                    trail_tp = self._tp_for_sl_amend(state, close)
                     log.info(
-                        "[TIMEOUT] %s — progress=%.0f%% > %.0f%%. Aktiverer trailing, gir mer tid.",
+                        "[TIMEOUT] %s — progress=%.0f%% > %.0f%%. Aktiverer trailing, "
+                        "gir mer tid. Trail sendes %s",
                         state.signal_id,
                         progress * 100,
                         timeout_partial_pct * 100,
+                        f"med TP={trail_tp:.5f}" if trail_tp is not None else "uten TP",
                     )
                     state.trail_active = True
                     self._update_trail(state, close, symbol_id, base_trail * (2 / 3))
@@ -475,6 +506,51 @@ class ExitEngine:
         """
         digits = self._client.symbol_price_digits.get(symbol_id, 5)
         return round(value, digits)
+
+    def _tp_for_sl_amend(self, state: TradeState, close: float) -> float | None:
+        """Take-profit som skal følge med når stoppen endres FØR T1.
+
+        `CtraderClient.amend_sl_tp` setter bare feltene som er oppgitt, og
+        megleren fjerner take-profit når feltet mangler. En amend med bare
+        ny SL lot derfor posisjonen stå uten TP (GBPUSD SWING #17734498
+        etter helge-stramming 4. og 11. des 2026: 52 timer til sammen, og
+        TP kom tilbake bare fordi prosessen tilfeldig restartet).
+
+        Returnerer gjeldende T1 rundet til symbolets desimaler (samme
+        avrunding som fill-amenden i `on_execution`) så lenge T1 er kjent
+        og ikke nådd. Ellers None, og feltet utelates som før:
+
+        - Etter T1 skal resten gå med BE + trail uten TP, og uten kjent T1
+          (MAKRO, reconcile uten TP) finnes det ingen TP å beholde.
+        - `close` er candlen som behandles nå. Har den nådd T1 (samme
+          sammenligning som P3), tar P3 T1 i samme runde. Helge-
+          strammingen (P2.5) kjører før P3 og ser ennå ikke flagget.
+        - Ligger TP på eller bak siste kurs (kjøp: bid, salg: ask), kan
+          megleren ikke ha den. Enten avviser den hele amenden, og da blir
+          heller ikke den nye stoppen satt, eller så lukker den hele
+          posisjonen med en gang. Live-candles har close = low, så et kjøp
+          kan ha bid over T1 uten at candlen har «nådd» T1. En TP megleren
+          faktisk har, er fylt før kursen kommer forbi den, så vakten tar
+          ikke bort en TP som står hos megler. Uten kjent kurs sendes TP.
+
+        Brukes ikke av `_set_break_even` — se kommentaren der.
+        """
+        t1 = _as_float(state.t1_price)
+        if state.t1_price_reached or not (0 < t1 < float("inf")):
+            return None
+        is_sell = state.direction == "sell"
+        if (close <= t1) if is_sell else (close >= t1):
+            return None
+        tp = self._round_price(state.symbol_id, t1)
+        if is_sell:
+            ask = _as_float(self._client.last_ask.get(state.symbol_id, 0))
+            if ask > 0 and tp >= ask:
+                return None
+        else:
+            bid = _as_float(self._client.last_bid.get(state.symbol_id, 0))
+            if bid > 0 and tp <= bid:
+                return None
+        return tp
 
     def _weekend_action(self) -> dict[str, bool]:
         """Fredag-lukkevindu CET: 19-20 strammer SL, ≥20 lukker SCALP.
@@ -569,9 +645,13 @@ class ExitEngine:
         # Hver trail-amend (re)aktiverer server-side trailing fra ny
         # SL-distanse. Når bot/PC går av etter dette, fortsetter cTrader
         # å ratchet'e SL videre uten bot-tilstedeværelse.
+        # Trail FØR T1 (SCALP-timeout i P5a, og P3.5 på candlene etter)
+        # må ha med TP, ellers fjerner megleren den. Etter T1 svarer
+        # hjelperen None, og resten går uten TP som før.
         self._client.amend_sl_tp(
             position_id=state.position_id,
             stop_loss=effective_sl,
+            take_profit=self._tp_for_sl_amend(state, close),
             trailing_stop_loss=True,
         )
 
@@ -630,6 +710,13 @@ class ExitEngine:
         # BE-move skjer ved T1-hit og markerer overgang til trail-fase
         # for SCALP/SWING. Aktiver server-side trailing slik at SL
         # ratchet'er videre fra BE selv om bot/PC slås av etterpå.
+        # BE sendes med vilje UTEN take-profit: kursen står på T1 når
+        # dette kalles, så TP=T1 på amenden ville fått megleren til å
+        # lukke resten med en gang. At feltet utelates er det som fjerner
+        # TP hos megler, slik at resten går med BE + trail.
+        # Bruk IKKE `_tp_for_sl_amend` her: P3 kaller denne funksjonen
+        # FØR `state.t1_price_reached` settes, så flagget sier fortsatt
+        # «T1 ikke nådd». BE skal aldri ha TP, uansett hva hjelperen svarer.
         self._client.amend_sl_tp(
             position_id=state.position_id,
             stop_loss=be_stop,
