@@ -331,6 +331,9 @@ def test_every_exit_rule_keeps_the_position_until_the_close_is_sent(
 def test_partial_sale_at_t1_that_was_not_sent_is_retried(bot: Bot) -> None:
     """T1 nås mens kontoen ikke er innlogget. Forventet: boten regner ikke T1
     som tatt, og selger halvparten på neste candle."""
+    # Fredag kveld strammer boten også stoppen for helga. Det er ikke det
+    # testen gjelder, og den går på den ekte klokka.
+    bot.exit._weekend_action = lambda: {"close_scalp": False, "tighten_sl": False}
     state = bot.open_position(horizon="SWING")
     bot.logged_in(False)
     bot.candle(PRICE + 201 * PIP)
