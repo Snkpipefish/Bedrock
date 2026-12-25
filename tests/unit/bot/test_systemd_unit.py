@@ -75,6 +75,36 @@ def test_unit_restart_policy_excludes_fatal_codes(unit_text: str) -> None:
     assert "79" not in codes
 
 
+def _section(unit_text: str, name: str) -> list[str]:
+    """Linjene i én seksjon av unit-fila, uten kommentarer og tomme linjer."""
+    lines: list[str] = []
+    inside = False
+    for raw in unit_text.splitlines():
+        line = raw.strip()
+        if line.startswith("["):
+            inside = line == f"[{name}]"
+        elif inside and line and not line.startswith("#"):
+            lines.append(line)
+    return lines
+
+
+def test_unit_notifies_operator_when_bot_stays_dead(unit_text: str) -> None:
+    """Exit 78 lot boten ligge død 11.–24. nov 2026 uten noe varsel fra
+    enheten. `OnFailure=` (samme mal som fetch-enhetene) må stå under
+    [Unit] — under [Service] blir den oversett av systemd."""
+    assert "OnFailure=bedrock-notify@%N.service" in _section(unit_text, "Unit")
+    assert not any(line.startswith("OnFailure=") for line in _section(unit_text, "Service"))
+
+
+def test_unit_does_not_notify_on_every_automatic_restart(unit_text: str) -> None:
+    """Varselet skal komme når boten blir LIGGENDE (78/80), ikke for hver
+    exit 79 som systemd restarter (135 av dem to helger i desember 2026).
+    På systemd 254+ går en tjeneste innom «failed» ved hver automatisk
+    restart med mindre `RestartMode=direct` er satt (systemd.service(5):
+    «OnSuccess= and OnFailure= are skipped»)."""
+    assert "RestartMode=direct" in _section(unit_text, "Service")
+
+
 def test_unit_logs_to_journal(unit_text: str) -> None:
     """Strukturert logging via journald — gjør `journalctl --user -u
     bedrock-bot` til primær debug-kanal under demo-test (§ 21.7)."""

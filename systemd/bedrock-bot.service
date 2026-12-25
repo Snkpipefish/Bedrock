@@ -12,11 +12,26 @@
 #   refresh_token manuelt med scripts/get_token.py og restarte service)
 #   eller exit 80 (>50 % av instrumentene mangler hos megler — konto/
 #   symbol-konfig må fikses av operatør).
-#   Exit 79 = reconnect-budsjett oppbrukt (6 forsøk på 600 s). Det er
-#   typisk et nettverks-glipp, ikke auth (auth er 78) — SKAL restartes.
+#   Exit 79 = reconnect-budsjett oppbrukt (6 forsøk på 600 s), eller
+#   nødutgangen i transport-laget (ingen innlogget konto og ingen livstegn
+#   fra gjenoppkoblingen på reconnect.stall_exit_sec). Det er typisk et
+#   nettverks-glipp, ikke auth (auth er 78) — SKAL restartes.
 #   2026-09-05: 79 lå i prevent-lista, boten døde etter et 10-minutters
 #   nettverksbrudd og ble liggende død i 9 dager uten trades/logging.
 #   Auth-loop-risikoen fra scalp_edge dekkes av 78, ikke 79.
+#
+# Varsel:
+#   OnFailure sender skrivebordsvarsel via bedrock-notify@ når boten blir
+#   LIGGENDE død — exit 78 eller 80, som ikke restartes. (11.–24. nov 2026
+#   lå den død i 13 døgn etter exit 78 uten noe varsel fra enheten.)
+#   RestartMode=direct hører sammen med den. Ifølge systemd.service(5) på
+#   denne maskinen (systemd 255) går en tjeneste med standardverdien
+#   «normal» innom «failed» ved HVER automatisk restart, og OnFailure
+#   utløses når enheten blir «failed» — altså også for hver exit 79
+#   (135 slike de to helgene i desember 2026). Med «direct» hoppes
+#   «failed» over når systemd uansett starter boten igjen («OnSuccess=
+#   and OnFailure= are skipped»), og varselet kommer bare når den blir
+#   liggende. Eldre systemd (< 254) kjenner ikke nøkkelen og overser den.
 #
 # Avhengighet:
 #   bedrock-server.service (system-unit) må være oppe slik at
@@ -29,6 +44,7 @@
 Description=Bedrock trading-bot: cTrader-grensesnitt + signal-konsument
 After=network-online.target
 Wants=network-online.target
+OnFailure=bedrock-notify@%N.service
 
 [Service]
 Type=simple
@@ -37,6 +53,7 @@ EnvironmentFile=/home/pc/.bedrock/secrets.env
 ExecStart=/home/pc/bedrock/.venv/bin/python -m bedrock.bot --demo
 Restart=on-failure
 RestartSec=10s
+RestartMode=direct
 RestartPreventExitStatus=78 80
 StandardOutput=journal
 StandardError=journal
