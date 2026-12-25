@@ -2,6 +2,83 @@
 
 ## Session log (most recent first)
 
+### 2026-12-25 — trinn 2 gjennomført: de seks botfeilene rettet, boten restartet
+
+**Hva:** Operatør godkjente trinn 2 («Ja, start trinn 2») og omstart
+(«ja restart selv når alt er klart»). Fem deler ble bygget i egne
+arbeidskopier, slått sammen, gransket av sju uavhengige granskere og en
+skeptiker, rettet, og gransket én gang til (to granskere på det som ble
+endret etterpå). Arbeidet strakk seg fra 22. til 25. des fordi
+bruksgrensen ble nådd underveis.
+
+**Commits:**
+- `4fb3919` tapstelleren ruller datoen før tapet legges til.
+- `bdb15f9` død forbindelse avbrytes, full innlogging etter token-bytte,
+  feilsvar logges. Nytt: `reconnect.account_auth_timeout_sec: 180`,
+  `stall_exit_sec: 120`.
+- `90937be` `OnFailure` + `RestartMode=direct` på bot-uniten.
+- `2db9499` take-profit beholdes når stoppen endres før T1.
+- `235cd5d` lukkinger under nedetid bokføres med ekte deals
+  (`orphan_close`), treff på position_id, tap telles på meglerens
+  lukkedato, `[RECONCILE-AVVIK]`.
+- `14cf3e1` samme-retning-sjekk ved ordresending, tellevakter ser sendte
+  ordre, `entry_guard.same_direction_priority: [SWING, SCALP, MAKRO]`.
+- `1e24f5c` et kall som ikke nådde megler regnes ikke som utført; ordre
+  uten svar avklares ved avstemming (`unanswered_order_sec: 15`).
+
+**Omstart 25. des 11:11:23:** innlogget og [KLAR] 11:11:28, fire
+posisjoner tatt over 11:11:48 (EURUSD MAKRO, USDJPY MAKRO, GOLD SWING med
+T1 3549,94, US100 SWING med T1 28983,6). Handelslogg og tapsteller
+byte-like før og etter. Ingen WARNING/ERROR etter oppstart. Markedet var
+stengt (1. juledag), ingen SCALP åpen.
+
+**Kontrollert (simulert, ekte bibliotek mot falsk megler):** blind tid
+etter oppvåkning 1 007 s → 12 s; henging som 14. des → 12 s; token-utløp
+under dvale 1 330 s → 16 s, midt i økt → 11 s etter at megler sier fra.
+32 tilfeldige forløp på 2,5 døgn (521 posisjoner) mot meglerens fasit: ett
+avvik (se kjente hull 1). 120 hendelsesrekker for forbindelsen: 0 feil.
+806 bot-tester grønne. Avspilling av backupen fra 22. des gir nøyaktig
+samme bokføring av de åtte foreldreløse linjene som backfill-skriptet.
+
+**Ikke prøvd med ekte megler — følg med første gang:**
+- Oppvåkning: `[WATCHDOG] … avbryter forbindelsen` → `[KLAR]` innen ca.
+  30 s. Før: 17 min (24. des 09:18 → 09:35 og 21:12 → 21:29).
+- Token-utløp ca. 11. jan 2027 kl. 10:53: `[AUTH] Tokens refreshet OK`
+  eller `secrets.env har nyere tokens`, deretter `[AUTH] Konto …
+  autentisert`.
+- Helge-stramming: første fredag med åpent marked er trolig 8. jan.
+  `[WEEKEND]`-linja skal vise `sendt med TP=…`.
+- `[ORPHAN-CLOSE]` første gang megler lukker noe mens boten er nede.
+
+**Kjente hull (ikke rettet, egne oppgaver):**
+1. Et kall som er sendt, men der svaret går tapt, regnes som utført. En
+   slik lukking står med estimat til den rettes med backfill-skriptet.
+2. **Omstart etter T1:** `[RECONCILE-TP]` legger målet på igjen og
+   nullstiller `t1_price_reached`, så halve resten selges én gang til.
+   Lukkes resten mens boten går, mangler delsalget i PnL selv om
+   `pnl_real` er satt. Ikke sett i journalen, men boten restarter ofte.
+3. Helge-stramming etter T1 kan sende en løsere stopp uten trailing.
+4. Tapt logg-skriving + omstart samme UTC-dag teller tapet to ganger i
+   dagstelleren (forsiktig retning).
+5. `[RECONCILE-TP]` kan få for mange desimaler hvis avstemmingen kommer
+   før symboldetaljene. Fyll-vakten bruker abs() og ser ikke at stoppen
+   ligger på feil side av kursen.
+6. Helgene der megler tar imot og lukker straks gir like mange omstarter
+   som før (reconnect-budsjettet er uendret).
+
+**Siden 22. des:** SILVER SELL MAKRO −1 727 NOK (0,5 % risiko) og AUDUSD
+SELL SWING −4 441 NOK (1 %, åpnet før halveringen). Konto 439 699,32 NOK.
+23. des 16:00 fikk SILVER MAKRO ordren foran SWING og SCALP fordi feeden
+sto i alfabetisk rekkefølge — det er rekkefølgen som er byttet nå.
+Bot-vakten har ikke gitt falske varsler i jula så langt.
+
+**Rapporten** har ny seksjon «Gjennomført 25. desember» og status Ferdig
+på de seks trinn 2-radene.
+
+**Neste:** operatør velger mellom T1/omstart-feilen (hull 2 og 3) og
+trinn 3 (candle-close fra siste bid, én bar per sesjon med skyggekjøring).
+Åpent fra 21. des: restart av `bedrock-server`.
+
 ### 2026-12-22 (b) — trinn 1 gjennomført: varselvakt, ekte lukkinger bokført, risiko 0,5 %, kopi og arkiv
 
 **Hva:** Operatør godkjente trinn 1 i tiltakslista («Ja, start trinn
@@ -1197,21 +1274,23 @@ Verifikasjon: pyright 0/0, ruff clean, **pytest 2929/2929 grønt** (5 min).
 
 ## Current state
 
-- **Edge (2026-12-22, etter bokføring):** ingen påvist kant. Konto
-  445 867,95 NOK (−8,7 % siden 14. sep). Alle 143 lukkede handler fra
-  4. sep er megler-bekreftet: −0,10R per handel [−0,27, +0,10]; energi
-  −21,5R på 40 (pauset), uten energi +7,8R på 103; dagens regler (fra
-  9. nov) +4,74R på 21, 90 % [−0,37, +0,92]. Loggen stemmer med kontoen
-  på øret fra 9. nov. Risiko per handel 0,5 / 0,25 / 0,125 % (`36d9b30`).
-- **Trinn 1 ferdig (2026-12-22):** skjermvarsel når boten ikke avstemmer
-  (`bedrock-bot-watch.timer`), nattlig kopi av handelsloggen til
-  `~/bedrock-backup` (`bedrock-backup-tradelog.timer`), feed-arkiv i
-  `data/_meta/feed_archive/`, rettet backfill-skript med `--expect-sum`.
-  Grunnfeil funnet, ikke rettet (trinn 2–5): flere D1-rader per dag
-  (ATR 0,60 av ekte), live-candles close = low, samme-retning-hull, TP
-  slettes ved stoppendring, watchdog/token (neste token-utløp ca.
-  11. jan 2027 kl. 10:53), oppetid 30 %. Score og nivåer viser ingen
-  målbar kant på 1–10 dager. Rapport og tiltaksliste:
+- **Edge (2026-12-25):** ingen påvist kant. Konto 439 699,32 NOK (−10,0 %
+  siden 14. sep). Alle 145 lukkede handler fra 4. sep er megler-
+  bekreftet: −0,11R per handel [−0,29, +0,09]; uten energi +6,0R på 105,
+  90 % [−0,18, +0,30]; dagens regler (fra 9. nov) +2,95R på 23,
+  90 % [−0,42, +0,75].
+  Loggen stemmer med kontoen på øret fra 9. nov. Risiko per handel
+  0,5 / 0,25 / 0,125 % (`36d9b30`).
+- **Bot (2026-12-25):** trinn 1 og 2 i tiltakslista er i drift. Boten
+  kjører `1e24f5c`. Skjermvarsel når boten ikke avstemmer
+  (`bedrock-bot-watch.timer`) eller blir liggende død (`OnFailure`),
+  nattlig kopi av handelsloggen til `~/bedrock-backup`, feed-arkiv i
+  `data/_meta/feed_archive/`. Neste token-utløp ca. 11. jan 2027 kl. 10:53
+  er første ekte prøve av ny innlogging.
+- **Grunnfeil funnet, ikke rettet (trinn 3–5):** flere D1-rader per dag
+  (ATR 0,60 av ekte), live-candles close = low, oppetid ca. 30 %. Score og
+  nivåer viser ingen målbar kant på 1–10 dager. I tillegg: omstart etter
+  T1 selger halve resten én gang til. Rapport og tiltaksliste:
   https://claude.ai/artifact/SfrjfjyRhnVBx25RwgMzz3
 - **Drift (2026-12-21):** Comtrade-henteren skrevet om til ett kall per
   måned etter API-endring hos UN (`0291e37`); data til og med aug 2026.
@@ -1787,6 +1866,12 @@ ferdig og 12.6-rebalansering er gjort.
   `git status` før retry; aldri `git add -u`.
 
 ## Open questions to user
+
+### Session 2026-12-25 — trinn 2
+
+- **Rette T1/omstart-feilen før trinn 3?** Den ligger i samme funksjon som
+  nå er endret, og treffer bare når boten starter på nytt mens en rest
+  etter T1 er åpen. Anbefalt som neste steg.
 
 ### Session 2026-12-22 — trinn 1
 
