@@ -3333,14 +3333,19 @@ def test_lost_close_estimated_win_but_real_loss_registers_cooldown_and_daily_los
 ) -> None:
     """Estimatet sier vinn (pris nå over entry), men posisjonen ble stoppet
     ut på SL mens boten sov. Da skal tapet inn i daglig tap og nivået i
-    loss-cooldown — sikkerhetsnettene skal følge fasiten."""
+    loss-cooldown — sikkerhetsnettene skal følge fasiten.
+
+    Dealen er fra samme UTC-dato som klokka i testen (2026-04-23): daglig
+    tap telles på dagen megleren lukket. Et tap fra en tidligere dato
+    dekkes av test_exit_orphans.py."""
     client, entry, _ex, _ = _prune_phantom(
         safety=safety, config=config, active_states=active_states, tmp_path=tmp_path, last_bid=1.09
     )
     assert safety.daily_loss == 0.0
     assert "eur-phantom" not in entry._lost_signal_ids
     on_result = client.request_position_deals.call_args.args[3]
-    on_result(42, [_close_deal(2, gross_cents=-20_000, price=1.0780, ts_ms=1_776_900_000_000)])
+    closed_today_ms = int(datetime(2026, 4, 23, 3, 30, tzinfo=timezone.utc).timestamp() * 1000)
+    on_result(42, [_close_deal(2, gross_cents=-20_000, price=1.0780, ts_ms=closed_today_ms)])
     after = _logged(tmp_path)
     assert after["result"] == "loss"
     assert after["exit_reason"] == "SL"

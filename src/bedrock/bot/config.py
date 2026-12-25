@@ -298,6 +298,38 @@ class TrailConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class OrphanCloseConfig(BaseModel):
+    """Bokføring av lukkinger boten gikk glipp av (reloadable).
+
+    En linje som står åpen i signal_log uten at posisjonen finnes hos
+    megler (megleren lukket mens bot-prosessen var nede) bokføres etter
+    reconcile fra posisjonens ekte deals — se
+    `ExitEngine._book_orphan_log_entries`. 22. des 2026 sto åtte slike
+    linjer åpne, +37 062 NOK utenfor loggen for seks av dem.
+
+    - enabled: False slår rutinen av (linjene blir stående, som før).
+    - max_lookback_days: linjer åpnet for lenger siden slås ikke opp — de
+      gir én advarsel og må rettes med scripts/backfill_lost_close_pnl.py.
+      Megler gir høyst én uke deals per kall, så taket er også taket på
+      antall kall per linje (dager / 6). Må dekke lengste holdetid; MAKRO
+      holdes 30-90 dager.
+    - max_lookup_attempts: forsøk per posisjon per prosess når megler ikke
+      svarer (sendefeil, timeout, feilsvar). «Ingen deal funnet» er et svar
+      og prøves ikke igjen.
+    - reply_timeout_seconds: oppslagene går ett om gangen. Står ett uten
+      svar lenger enn dette når neste reconcile kommer, regnes det som
+      tapt (ett forsøk brukt) så køen ikke blir stående. Klienten gir selv
+      opp et kall etter 30 s; verdien må ligge godt over det.
+    """
+
+    enabled: bool = True
+    max_lookback_days: int = Field(default=120, ge=1)
+    max_lookup_attempts: int = Field(default=3, ge=1)
+    reply_timeout_seconds: int = Field(default=120, ge=1)
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class AgriSessionTime(BaseModel):
     """Åpningstider i CET/CEST for ett agri-instrument."""
 
@@ -425,6 +457,7 @@ class ReloadableConfig(BaseModel):
     weekend: WeekendConfig = Field(default_factory=WeekendConfig)
     monday_gap: MondayGapConfig = Field(default_factory=MondayGapConfig)
     trail: TrailConfig = Field(default_factory=TrailConfig)
+    orphan_close: OrphanCloseConfig = Field(default_factory=OrphanCloseConfig)
     entry_guard: EntryGuardConfig = Field(default_factory=EntryGuardConfig)
     agri: AgriConfig = Field(default_factory=AgriConfig)
     oil: OilConfig = Field(default_factory=OilConfig)

@@ -168,6 +168,28 @@ reloadable:
   trail:
     default_atr_mult: 1.5
 
+  # Lukkinger boten gikk glipp av (2026-12-22): megler lukker en posisjon
+  # mens bot-prosessen er nede, og linja i signal_log blir stående åpen.
+  # Etter reconcile hentes posisjonens ekte deals og linja bokføres — aldri
+  # med estimat. Uten closing-deal, eller når lukket volum ikke er lik åpnet,
+  # står linja åpen med én advarsel (rett med
+  # scripts/backfill_lost_close_pnl.py --position-ids N).
+  #   enabled:             false = rutinen av
+  #   max_lookback_days:   linjer åpnet for lenger siden slås ikke opp.
+  #                        Megler gir høyst én uke deals per kall, så dette er
+  #                        også taket på kall per linje (dager / 6). Må dekke
+  #                        lengste holdetid (MAKRO 30-90 dager).
+  #   max_lookup_attempts: forsøk per posisjon per prosess når megler ikke
+  #                        svarer. «Ingen deal funnet» prøves ikke igjen.
+  #   reply_timeout_seconds: et oppslag uten svar etter så lang tid regnes
+  #                        som tapt ved neste reconcile (klienten gir selv opp
+  #                        etter 30 s).
+  orphan_close:
+    enabled: true
+    max_lookback_days: 120
+    max_lookup_attempts: 3
+    reply_timeout_seconds: 120
+
   # Agri-spesifikke begrensninger
   agri:
     max_concurrent: 2

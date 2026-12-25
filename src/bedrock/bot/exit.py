@@ -170,6 +170,15 @@ class ExitEngine:
         self._entry = entry
         self._trade_log_path = trade_log_path or DEFAULT_TRADE_LOG_PATH
         self._lock = Lock()
+        # Foreldreløse logg-linjer (`_book_orphan_log_entries`): posisjoner
+        # som er ferdigbehandlet i denne prosessen, mislykkede deal-oppslag
+        # per posisjon, og oppslaget som venter på svar akkurat nå
+        # (kvittering, oppslag, sendt) — None når ingenting venter.
+        self._orphan_done: set[int] = set()
+        self._orphan_failures: dict[int, int] = {}
+        self._orphan_pending: tuple[object, _OrphanLookup, datetime] | None = None
+        # [RECONCILE-AVVIK] er logget for (posisjon, felt, megler-verdi).
+        self._divergence_logged: set[tuple[int, str, float]] = set()
 
     # ─────────────────────────────────────────────────────────
     # P1-P5: manage_open_positions (kalles fra EntryEngine pr candle)
@@ -897,6 +906,17 @@ class ExitEngine:
                 target["exit_reason"] = reason
                 if pnl:
                     target["pnl"] = pnl
+            else:
+                # En åpen linje for en ANNEN posisjon med samme signal-id får
+                # aldri lukkingen. Da står den ikke i loggen i det hele tatt
+                # — si fra, så beløpet i linja under kan føres for hånd.
+                log.warning(
+                    "[TRADE-LOG] %s pos #%s — fant ingen åpen linje for posisjonen i loggen. "
+                    "Lukkingen (%s) er ikke ført der.",
+                    state.signal_id,
+                    state.position_id,
+                    reason,
+                )
             data["last_updated"] = now
             # Skrivefeil skal ikke hoppe over loss-cooldown og daglig tap
             # under — de er sikkerhetsnett uavhengig av loggen (2026-11-09:
@@ -915,6 +935,11 @@ class ExitEngine:
                     exc,
                     state.position_id,
                 )
+            # Cooldown, pause og daglig tap føres under. Står linja likevel
+            # åpen (skrivefeilen over), skal foreldreløs-rutinen ikke
+            # bokføre samme lukking én gang til i denne prosessen.
+            if state.position_id is not None:
+                self._orphan_done.add(state.position_id)
             # Loss-cooldown: registrer signal_id + entry-nivå slik at
             # EntryEngine blokkerer re-entry på samme nivå. Verner mot
             # loss → re-entry → loss-loop i sideways-marked.
@@ -949,16 +974,30 @@ class ExitEngine:
 
     @staticmethod
     def _find_open_log_entry(data: dict[str, Any], state: TradeState) -> dict[str, Any] | None:
-        """Åpen entry (result=None) for staten: position_id først, så signal-id."""
-        entries = [e for e in data.get("entries", []) if isinstance(e, dict)]
+        """Åpen entry (result=None) for staten: position_id først.
+
+        Signal-id er fast per (instrument, retning, horisont) og gjenbrukes
+        i måneder. Reserven på signal-id treffer derfor bare linjer UTEN
+        position_id når staten har en: en åpen linje med en annen
+        position_id (foreldreløs, eller en annen posisjon i samme slot)
+        skal aldri få lukkingen.
+        """
+        open_entries = [
+            e
+            for e in data.get("entries", [])
+            if isinstance(e, dict) and e.get("result") is None and isinstance(e.get("signal"), dict)
+        ]
         if state.position_id is not None:
-            for e in entries:
-                sig = e.get("signal", {})
-                if sig.get("position_id") == state.position_id and e.get("result") is None:
+            for e in open_entries:
+                if e["signal"].get("position_id") == state.position_id:
                     return e
-        for e in entries:
-            if e.get("signal", {}).get("id") == state.signal_id and e.get("result") is None:
-                return e
+        for e in open_entries:
+            sig = e["signal"]
+            if sig.get("id") != state.signal_id:
+                continue
+            if state.position_id is not None and sig.get("position_id") is not None:
+                continue
+            return e
         return None
 
     def _classify_server_close(self, state: TradeState, exec_price: float) -> str:
@@ -1165,16 +1204,37 @@ class ExitEngine:
             f"{tp_arg:.5f}" if tp_arg else "ukjent",
         )
 
-    def _log_reconcile_opened(self, state: TradeState) -> None:
+    def _log_reconcile_opened(self, state: TradeState, *, horizon_known: bool = False) -> None:
         """Legg til RECONCILE-state i signal_log hvis ikke allerede der.
-        Portert fra `trading_bot.py:_log_reconcile_opened` (1847-1884)."""
+        Portert fra `trading_bot.py:_log_reconcile_opened` (1847-1884).
+
+        «Allerede der» avgjøres på position_id når den åpne linja har en.
+        Signal-id gjenbrukes i måneder, så en åpen linje med samme
+        signal-id kan høre til en annen posisjon (foreldreløs linje). Da
+        skal den nye posisjonen ha sin egen linje, ellers føres lukkingen
+        dens på feil linje. Bare linjer uten position_id sammenlignes på
+        signal-id.
+
+        `horizon_known`: statens horisont er lest fra loggen (ikke
+        SWING-defaulten). Bare da skrives den på den nye linja.
+        """
         try:
             if self._trade_log_path.exists():
                 data = json.loads(self._trade_log_path.read_text(encoding="utf-8"))
             else:
                 data = {"entries": []}
             for e in data.get("entries", []):
-                if e.get("signal", {}).get("id") == state.signal_id and e.get("result") is None:
+                if not isinstance(e, dict) or e.get("result") is not None:
+                    continue
+                sig = e.get("signal")
+                if not isinstance(sig, dict):
+                    continue
+                line_position_id = sig.get("position_id")
+                if line_position_id is not None:
+                    same_position = line_position_id == state.position_id
+                else:
+                    same_position = sig.get("id") == state.signal_id
+                if same_position:
                     log.info(
                         "[TRADE-LOG] %s allerede i logg (reconcile)",
                         state.signal_id,
@@ -1199,6 +1259,11 @@ class ExitEngine:
                         self._client.symbol_info.get(state.symbol_id),
                     ),
                     "risk_pct": None,
+                    # Horisonten staten ble tatt over med, når den er kjent
+                    # fra loggen. Uten den finner neste oppstart denne linja
+                    # på position_id, uten horisont, og styrer f.eks. en
+                    # MAKRO-posisjon som SWING.
+                    "horizon": state.horizon if horizon_known else None,
                     "reconciled": True,
                 },
             }
@@ -1797,13 +1862,19 @@ class ExitEngine:
             pnl["swap"] = round(swap, 2)
             pnl["commission"] = round(commission, 2)
             pnl["backfilled"] = True
-            # Daglig tap ble akkumulert med estimatet — korriger til ekte tall.
+            # Daglig tap ble akkumulert med estimatet ved oppdagelse.
+            # Telleren gjelder dagen megleren lukket: er dealen fra i dag
+            # (UTC), korrigeres estimatet til ekte tall. Er den fra en
+            # tidligere dato, trekkes hele estimatet ut igjen — et tap
+            # megleren tok en annen dag skal ikke låse dagens handel.
             prev_added = float(pnl.get("daily_loss_added") or 0.0)
-            new_loss = abs(total) if total < 0 else 0.0
+            closed_today = not exec_ms or self._is_today_utc(exec_ms)
+            new_loss = abs(total) if total < 0 and closed_today else 0.0
             if abs(new_loss - prev_added) > 0.005:
                 self._safety.adjust_loss(new_loss - prev_added)
                 log.info(
-                    "[DAGLIG TAP] Korrigert med ekte deal: %+.2f → akkumulert %.0f",
+                    "[DAGLIG TAP] Korrigert med ekte deal%s: %+.2f → akkumulert %.0f",
+                    "" if closed_today else " fra en tidligere dato",
                     new_loss - prev_added,
                     self._safety.daily_loss,
                 )
@@ -1842,9 +1913,491 @@ class ExitEngine:
                 exc,
             )
 
+    @staticmethod
+    def _is_today_utc(exec_ms: int) -> bool:
+        """Ligger tidspunktet (unix ms) på dagens UTC-dato?"""
+        when = datetime.fromtimestamp(exec_ms / 1000, tz=timezone.utc)
+        return when.date() == datetime.now(timezone.utc).date()
+
+    # ─────────────────────────────────────────────────────────
+    # Foreldreløse logg-linjer: megler lukket mens prosessen var nede
+    # ─────────────────────────────────────────────────────────
+
+    def _book_orphan_log_entries(self, res: Any) -> None:
+        """Bokfør lukkinger boten aldri så, med ekte tall fra megler.
+
+        En logg-linje uten resultat, med `signal.position_id`, der
+        posisjonen verken står i reconcile-svaret eller holdes av en state
+        i minnet, ble lukket av megler mens bot-prosessen var nede.
+        Fantom-ryddingen (`_prune_states_missing_at_broker`) ser bare
+        states i minnet, og minnet er tomt etter en restart — linja ble
+        stående åpen for alltid (22. des 2026: åtte linjer, +37 062 NOK
+        utenfor loggen for seks av dem).
+
+        Her hentes posisjonens deals fra cTrader, og linja bokføres når
+        closing-deals finnes og lukket volum er lik åpnet volum. Aldri
+        estimat: ellers står linja åpen med én advarsel. Ett oppslag om
+        gangen (send-køen mot megler deles med ordre og stoppendringer),
+        ferskeste posisjon først. Hver posisjon slås opp høyst én gang per
+        prosess; bare transportfeil prøves igjen ved et senere reconcile,
+        inntil `orphan_close.max_lookup_attempts`.
+        """
+        try:
+            cfg = self._config.orphan_close
+            if not cfg.enabled:
+                return
+            if self._orphan_pending is not None:
+                _receipt, job, sent = self._orphan_pending
+                waited = (datetime.now(timezone.utc) - sent).total_seconds()
+                if waited < cfg.reply_timeout_seconds:
+                    return  # forrige runde er ikke ferdig
+                # Klienten skal alltid svare (deals eller None). Et svar som
+                # aldri kom skal ikke sperre rutinen resten av prosessens liv.
+                log.warning(
+                    "[ORPHAN-CLOSE] %s pos #%s — deal-oppslaget har stått uten svar i %.0f s. "
+                    "Regnes som tapt.",
+                    job.signal_id,
+                    job.position_id,
+                    waited,
+                )
+                self._orphan_pending = None
+                self._orphan_lookup_failed(job)
+            queue = self._orphan_lookups({p.positionId for p in res.position})
+            if not queue:
+                return
+            log.info(
+                "[ORPHAN-CLOSE] %d åpne logg-linje(r) uten posisjon hos megler — henter deals: %s",
+                len(queue),
+                ", ".join(f"#{job.position_id}" for job in queue),
+            )
+            self._next_orphan_lookup(queue)
+        except Exception as exc:
+            log.warning("[ORPHAN-CLOSE] Søk etter foreldreløse logg-linjer feilet: %s", exc)
+
+    def _orphan_lookups(self, broker_ids: set[int]) -> list[_OrphanLookup]:
+        """Foreldreløse linjer som skal slås opp nå, ferskeste først.
+
+        Linjer som ikke lar seg slå opp (flere linjer for samme posisjon,
+        uleselig åpningstid, åpnet for mer enn
+        `orphan_close.max_lookback_days` siden) gir én advarsel og prøves
+        ikke igjen i denne prosessen.
+        """
+        if not self._trade_log_path.exists():
+            return []
+        data = json.loads(self._trade_log_path.read_text(encoding="utf-8"))
+        held = {s.position_id for s in self._active_states}
+        # Linjer per posisjon telles uansett om de er åpne eller lukket:
+        # står posisjonen alt på en lukket linje, ville summen fra megler
+        # komme i tillegg til det som er ført der.
+        line_count: dict[int, int] = {}
+        open_lines: dict[int, dict[str, Any]] = {}
+        for entry in data.get("entries", []) if isinstance(data, dict) else []:
+            position_id = _line_position_id(entry)
+            if position_id is None:
+                continue
+            line_count[position_id] = line_count.get(position_id, 0) + 1
+            if entry.get("result") is None:
+                open_lines.setdefault(position_id, entry)
+
+        now = datetime.now(timezone.utc)
+        max_days = self._config.orphan_close.max_lookback_days
+        limit = now - timedelta(days=max_days)
+        lookups: list[_OrphanLookup] = []
+        for position_id, entry in open_lines.items():
+            if position_id in broker_ids or position_id in held or position_id in self._orphan_done:
+                continue
+            sig = entry["signal"]
+            opened = _parse_log_ts(entry.get("timestamp"))
+            if line_count[position_id] > 1:
+                problem = (
+                    f"{line_count[position_id]} linjer i loggen for samme posisjon "
+                    "(slå dem sammen med scripts/merge_duplicate_log_entries.py først)"
+                )
+            elif opened is None:
+                problem = "uleselig åpningstid"
+            elif opened < limit:
+                problem = (
+                    f"åpnet {opened:%Y-%m-%d}, mer enn {max_days} dager siden "
+                    "(orphan_close.max_lookback_days)"
+                )
+            else:
+                reconciled = bool(sig.get("reconciled"))
+                # Reconcile-linjer har adopsjonstid som timestamp: åpnings-
+                # dealen ligger før den, så det letes helt til taket.
+                start = min(opened - _DEAL_LOOKUP_OPEN_MARGIN, now - timedelta(minutes=1))
+                floor = limit if reconciled else max(limit, start)
+                lookups.append(
+                    _OrphanLookup(position_id, str(sig.get("id") or ""), floor, reconciled)
+                )
+                continue
+            self._orphan_done.add(position_id)
+            log.warning(
+                "[ORPHAN-CLOSE] %s pos #%s — står åpen i loggen uten posisjon hos megler, "
+                "men slås ikke opp: %s. Rett med scripts/backfill_lost_close_pnl.py "
+                "--position-ids %s.",
+                sig.get("id"),
+                position_id,
+                problem,
+                position_id,
+            )
+        # Posisjoner megler ikke svarte for sist går bakerst, så én som
+        # alltid feiler ikke sperrer for resten. Ellers ferskeste først:
+        # færrest vinduer, og pause/cooldown for den haster mest.
+        lookups.sort(
+            key=lambda job: (
+                self._orphan_failures.get(job.position_id, 0),
+                -job.floor.timestamp(),
+            )
+        )
+        return lookups
+
+    def _next_orphan_lookup(self, queue: list[_OrphanLookup]) -> None:
+        """Start oppslaget for neste posisjon i køen, eller avslutt runden."""
+        if queue:
+            self._request_orphan_deals(queue.pop(0), queue, to_dt=datetime.now(timezone.utc))
+
+    def _request_orphan_deals(
+        self, job: _OrphanLookup, queue: list[_OrphanLookup], *, to_dt: datetime
+    ) -> None:
+        """Be om posisjonens deals i ett vindu (≤ 6 dager) som slutter i
+        `to_dt`. Samme vandring bakover som lost-close."""
+        from_dt = max(job.floor, to_dt - _DEAL_LOOKUP_WINDOW)
+        # Settes før kallet: klienten kan svare med det samme (None uten
+        # forbindelse), og svaret skal da finne sitt eget oppslag.
+        receipt = object()
+        self._orphan_pending = (receipt, job, datetime.now(timezone.utc))
+        try:
+            self._client.request_position_deals(
+                job.position_id,
+                int(from_dt.timestamp() * 1000),
+                int(to_dt.timestamp() * 1000),
+                lambda _pid, deals: self._on_orphan_deals(
+                    receipt, job, queue, deals, from_dt=from_dt
+                ),
+            )
+        except Exception as exc:
+            log.warning(
+                "[ORPHAN-CLOSE] %s pos #%s — deal-oppslag kunne ikke sendes: %s",
+                job.signal_id,
+                job.position_id,
+                exc,
+            )
+            if self._orphan_pending is not None and self._orphan_pending[0] is receipt:
+                self._orphan_pending = None
+                self._orphan_lookup_failed(job)
+
+    def _on_orphan_deals(
+        self,
+        receipt: object,
+        job: _OrphanLookup,
+        queue: list[_OrphanLookup],
+        deals: list[Any] | None,
+        *,
+        from_dt: datetime,
+    ) -> None:
+        """Svar på ett vindu: bokfør, les neste vindu bakover, eller gi opp.
+
+        Kalles fra reactor-tråden. Ingenting skal slippe ut herfra, og køen
+        skal alltid enten gå videre eller frigis.
+        """
+        if self._orphan_pending is None or self._orphan_pending[0] is not receipt:
+            return  # svar på et oppslag som alt er avsluttet (regnet som tapt)
+        self._orphan_pending = None
+        if deals is None:
+            # Sendefeil, timeout eller feilsvar — trolig forbindelsen.
+            # Resten av køen venter til neste reconcile.
+            self._orphan_lookup_failed(job)
+            return
+        read_more = False
+        try:
+            if not self._config.orphan_close.enabled:
+                return  # slått av mens runden gikk (SIGHUP): resten av køen droppes
+            for deal in deals:
+                owner = _as_int(getattr(deal, "positionId", 0))
+                if owner and owner != job.position_id:
+                    continue  # en annen posisjons deal skal aldri inn i summen
+                job.deals[_as_int(getattr(deal, "dealId", 0)) or id(deal)] = deal
+            opened, closed = _deal_volumes(list(job.deals.values()))
+            if closed > 0 and opened == closed:
+                # Lukket volum = åpnet volum: deal-lista dekker hele
+                # posisjonens liv, og summen er fasit.
+                self._book_orphan_close(job)
+            elif from_dt > job.floor:
+                read_more = True
+            else:
+                self._warn_orphan_unresolved(job, opened, closed)
+        except Exception as exc:
+            log.warning(
+                "[ORPHAN-CLOSE] %s pos #%s — behandling av deals feilet: %s. Sjekk linja i "
+                "loggen; rett eventuelt med scripts/backfill_lost_close_pnl.py --position-ids %s.",
+                job.signal_id,
+                job.position_id,
+                exc,
+                job.position_id,
+            )
+        if read_more:
+            self._request_orphan_deals(job, queue, to_dt=from_dt)
+            return
+        self._orphan_done.add(job.position_id)
+        self._next_orphan_lookup(queue)
+
+    def _orphan_lookup_failed(self, job: _OrphanLookup) -> None:
+        """Megler svarte ikke. Tell forsøket; gi opp for denne prosessen
+        når taket er nådd."""
+        attempts = self._orphan_failures.get(job.position_id, 0) + 1
+        self._orphan_failures[job.position_id] = attempts
+        max_attempts = self._config.orphan_close.max_lookup_attempts
+        if attempts < max_attempts:
+            log.warning(
+                "[ORPHAN-CLOSE] %s pos #%s — fikk ikke deal-historikk fra cTrader "
+                "(forsøk %d av %d). Prøver igjen ved neste reconcile.",
+                job.signal_id,
+                job.position_id,
+                attempts,
+                max_attempts,
+            )
+            return
+        self._orphan_done.add(job.position_id)
+        log.warning(
+            "[ORPHAN-CLOSE] %s pos #%s — fikk ikke deal-historikk fra cTrader "
+            "(forsøk %d av %d). Gir opp i denne prosessen; linja står åpen. Rett med "
+            "scripts/backfill_lost_close_pnl.py --position-ids %s.",
+            job.signal_id,
+            job.position_id,
+            attempts,
+            max_attempts,
+            job.position_id,
+        )
+
+    def _warn_orphan_unresolved(self, job: _OrphanLookup, opened: int, closed: int) -> None:
+        """Hele tidsrommet er lest uten en lukking som lar seg kontrollere.
+        Linja står åpen — det gjettes ikke."""
+        if closed <= 0:
+            why = "ingen closing-deal funnet"
+        elif opened <= 0:
+            why = "closing-deal funnet, men ikke åpnings-dealen"
+            if job.reconciled:
+                why += " (reconcile-linje: loggens tid er adopsjonstiden)"
+        else:
+            why = f"lukket volum {closed} er ulikt åpnet volum {opened}"
+        log.warning(
+            "[ORPHAN-CLOSE] %s pos #%s — %s siden %s. Ikke bokført; linja står åpen. "
+            "Rett med scripts/backfill_lost_close_pnl.py --position-ids %s.",
+            job.signal_id,
+            job.position_id,
+            why,
+            job.floor.strftime("%Y-%m-%d %H:%M UTC"),
+            job.position_id,
+        )
+
+    def _book_orphan_close(self, job: _OrphanLookup) -> None:
+        """Før posisjonens ekte lukking inn på den åpne linja, og kjør
+        bivirkningene en vanlig lukking har: re-entry-pause fra ekte
+        lukketid, loss-cooldown ved tap, og daglig tap når megleren lukket
+        i dag (UTC)."""
+        closes = sorted(
+            (d for d in job.deals.values() if d.HasField("closePositionDetail")),
+            key=lambda d: (
+                _as_int(getattr(d, "executionTimestamp", 0)),
+                _as_int(getattr(d, "dealId", 0)),
+            ),
+        )
+        gross = swap = commission = 0.0
+        for deal in closes:
+            g, s, c = _close_deal_amounts(deal)
+            gross, swap, commission = gross + g, swap + s, commission + c
+        total = round(gross + swap + commission, 2)
+        last = closes[-1]
+        exec_price = _as_float(getattr(last, "executionPrice", 0))
+        exec_ms = _as_int(getattr(last, "executionTimestamp", 0))
+        if exec_ms <= 0:
+            raise ValueError("closing-deal uten tidspunkt")
+        closed_at = datetime.fromtimestamp(exec_ms / 1000, tz=timezone.utc)
+
+        # Les loggen på nytt: oppslaget kan ha tatt minutter. Posisjonen skal
+        # fortsatt stå på nøyaktig én linje, og den skal være åpen.
+        data = json.loads(self._trade_log_path.read_text(encoding="utf-8"))
+        lines = [e for e in data.get("entries", []) if _line_position_id(e) == job.position_id]
+        if len(lines) != 1 or lines[0].get("result") is not None:
+            log.info(
+                "[ORPHAN-CLOSE] %s pos #%s — linja er endret siden reconcile "
+                "(ikke lenger én åpen linje for posisjonen). Ingenting ført.",
+                job.signal_id,
+                job.position_id,
+            )
+            return
+        entry = lines[0]
+        sig = entry["signal"]
+        instrument = str(sig.get("instrument") or "")
+        state = TradeState(
+            signal_id=str(sig.get("id") or ""),
+            position_id=job.position_id,
+            phase=TradePhase.CLOSED,
+            entry_price=_as_float(sig.get("entry")),
+            stop_price=_as_float(sig.get("stop")),
+            t1_price=_as_float(sig.get("t1")),
+            direction=str(sig.get("direction") or "").lower(),
+            instrument=instrument,
+            symbol_id=_as_int(self._client.symbol_map.get(instrument, 0)),
+        )
+
+        prior = entry.get("pnl")
+        pnl: dict[str, Any] = dict(prior) if isinstance(prior, dict) else {}
+        pnl.pop("pnl_real_partial", None)
+        # Kurs og pips fra siste closing-deal. Uten symbolets desimaler er
+        # pip-størrelsen ukjent — da utelates pips heller enn å gjettes.
+        geometry = (
+            self._calc_pnl(state, exec_price)
+            if exec_price and state.symbol_id in self._client.symbol_price_digits
+            else {}
+        )
+        if geometry:
+            pnl["close_price"] = geometry["close_price"]
+            pnl["pips"] = geometry["pips"]
+        else:
+            pnl.pop("pips", None)
+            if exec_price:
+                pnl["close_price"] = round(exec_price, _LOG_PRICE_DECIMALS)
+        account_ccy = (self._config.sizing.account_currency or "USD").upper()
+        pnl["pnl_usd"] = total
+        pnl["pnl_real"] = True
+        pnl["pnl_ccy"] = account_ccy
+        pnl["gross_profit"] = round(gross, 2)
+        pnl["swap"] = round(swap, 2)
+        pnl["commission"] = round(commission, 2)
+        pnl["backfilled"] = True
+        # Daglig tap telles på dagen megleren lukket: et tap fra en
+        # tidligere UTC-dato skal ikke låse dagens handel.
+        loss = abs(total) if total < 0 else 0.0
+        counted = loss if self._is_today_utc(exec_ms) else 0.0
+        pnl["daily_loss_added"] = counted
+        result = "win" if total > 0 else ("loss" if total < 0 else "managed")
+        reason = self._classify_server_close(state, exec_price)
+        entry["pnl"] = pnl
+        entry["result"] = result
+        entry["exit_reason"] = reason
+        entry["closed_at"] = closed_at.strftime(_LOG_TS_FORMAT)
+        data["last_updated"] = datetime.now(timezone.utc).strftime(_LOG_TS_FORMAT)
+        # Som i `_log_trade_closed`: skrivefeil skal ikke hoppe over
+        # sikkerhetsnettene under.
+        try:
+            self._atomic_write_json(data)
+        except OSError as exc:
+            log.error(
+                "[ORPHAN-CLOSE] %s pos #%s — ekte lukking (%s, %+.2f %s) IKKE skrevet til "
+                "logg: %s. Linja står åpen; rett med scripts/backfill_lost_close_pnl.py "
+                "--position-ids %s.",
+                state.signal_id,
+                job.position_id,
+                reason,
+                total,
+                account_ccy,
+                exc,
+                job.position_id,
+            )
+        log.info(
+            "[ORPHAN-CLOSE] %s pos #%s — lukket hos megler uten at boten så det. Ekte deal: "
+            "%s @ %.5f, %+.2f %s (%d closing-deal(s)). Lukket %s.",
+            state.signal_id,
+            job.position_id,
+            reason,
+            exec_price,
+            total,
+            account_ccy,
+            len(closes),
+            entry["closed_at"],
+        )
+        self._entry.record_exit(state.instrument, state.direction, closed_at=closed_at)
+        if result == "loss" and state.signal_id and self._loss_cooldown_applies(closed_at):
+            self._entry.record_lost_signal(state.signal_id, state.entry_price)
+        if counted > 0:
+            self._safety.add_loss(counted)
+            log.info("[DAGLIG TAP] Akkumulert: %.0f %s", self._safety.daily_loss, account_ccy)
+        elif loss > 0:
+            log.info(
+                "[DAGLIG TAP] Tapet på pos #%s ble tatt %s — telles ikke i dagens teller.",
+                job.position_id,
+                closed_at.strftime("%Y-%m-%d"),
+            )
+
+    def _loss_cooldown_applies(self, closed_at: datetime) -> bool:
+        """Samme aldersregel som EntryEngine bruker når tap lastes fra
+        loggen ved oppstart: et tap som er for gammelt til å lastes da,
+        registreres heller ikke nå."""
+        cfg = self._config.cooldown
+        if not cfg.permanent_after_loss:
+            max_age_h = float(cfg.loss_ttl_hours)
+        elif cfg.loss_level_max_age_days > 0:
+            max_age_h = cfg.loss_level_max_age_days * 24.0
+        else:
+            return True
+        age_h = (datetime.now(timezone.utc) - closed_at).total_seconds() / 3600.0
+        return age_h < max_age_h
+
+    # ─────────────────────────────────────────────────────────
+    # Reconcile
+    # ─────────────────────────────────────────────────────────
+
+    def _log_broker_divergence(self, state: TradeState, pos: Any) -> None:
+        """Si fra i klartekst når meglerens SL/TP avviker fra botens tilstand.
+
+        Bare en logglinje — ingen amend og ingen endring av tilstand.
+        Avviste eller tapte stoppendringer er ellers usynlige: 22. des 2026
+        (SILVER #17806440) sto botens stopp på 42,218 etter T1, mens
+        megleren fortsatt hadde 42,329. Sammenligner stopLoss og, før T1,
+        takeProfit. Avvik på mer enn ett pris-steg logges én gang per
+        posisjon, felt og megler-verdi.
+
+        WARNING når megleren har svakere vern enn boten tror (løsere eller
+        ingen stopp, annen eller ingen TP). INFO når meglerens stopp er
+        strammere — det er normalt etter en frakobling, når megleren har
+        trailet videre uten at boten fikk hendelsene.
+        """
+        try:
+            if state.position_id is None:
+                return
+            digits = _as_int(self._client.symbol_price_digits.get(state.symbol_id, 5))
+            step = 10**-digits
+            checks = [("stopLoss", _as_float(getattr(pos, "stopLoss", 0)), _bot_stop(state))]
+            if not state.t1_price_reached:
+                checks.append(
+                    ("takeProfit", _as_float(getattr(pos, "takeProfit", 0)), state.t1_price or 0.0)
+                )
+            for field, broker, bot in checks:
+                key = (state.position_id, field, broker)
+                if abs(broker - bot) <= _DIVERGENCE_STEPS * step or key in self._divergence_logged:
+                    continue
+                self._divergence_logged.add(key)
+                tighter = (
+                    field == "stopLoss"
+                    and broker > 0
+                    and bot > 0
+                    and (broker < bot if state.direction == "sell" else broker > bot)
+                )
+                log.log(
+                    logging.INFO if tighter else logging.WARNING,
+                    "[RECONCILE-AVVIK] %s pos #%s — %s hos megler er %.*f, boten har %.*f%s. "
+                    "Ingenting er endret.",
+                    state.signal_id,
+                    state.position_id,
+                    field,
+                    digits,
+                    broker,
+                    digits,
+                    bot,
+                    " (megleren står strammere)" if tighter else "",
+                )
+        except Exception as exc:
+            log.debug("[RECONCILE-AVVIK] sammenligning feilet for %s: %s", state.signal_id, exc)
+
     def on_reconcile(self, res: Any) -> None:
         """Ta over åpne SE-posisjoner ved oppstart.
-        Portert fra `trading_bot.py:_on_reconcile` (2235-2298)."""
+        Portert fra `trading_bot.py:_on_reconcile` (2235-2298).
+
+        Kalles også periodisk. Rekkefølge: fjern states uten megler-
+        posisjon (lost-close), ta over posisjoner boten ikke styrer, og
+        til slutt bokfør logg-linjer megleren lukket mens prosessen var
+        nede (`_book_orphan_log_entries`)."""
         log.info("[RECONCILE] %d åpne posisjoner funnet.", len(res.position))
         self._prune_states_missing_at_broker(res)
         for pos in res.position:
@@ -1855,7 +2408,13 @@ class ExitEngine:
             sym_id = pos.tradeData.symbolId if pos.HasField("tradeData") else None
             if not sym_id:
                 continue
-            if any(s.position_id == pos.positionId for s in self._active_states):
+            managed = next(
+                (s for s in self._active_states if s.position_id == pos.positionId), None
+            )
+            if managed is not None:
+                # Styres allerede: ikke ta over på nytt, men si fra hvis
+                # megleren har en annen SL/TP enn boten tror.
+                self._log_broker_divergence(managed, pos)
                 continue
 
             direction = "sell" if pos.tradeData.tradeSide == 2 else "buy"
@@ -1873,6 +2432,7 @@ class ExitEngine:
             # (state.py:65), som blant annet betyr at MAKRO-posisjoner
             # mister sin trailing-from-entry-policy (entry.py:752–765).
             sig_log = self._lookup_signal_log_entry(signal_id=label[3:], position_id=pos.positionId)
+            horizon_known = bool(sig_log and sig_log.get("horizon"))
             log_horizon = (sig_log.get("horizon") if sig_log else None) or "SWING"
             log_horizon = str(log_horizon).upper()
             log_t1 = 0.0
@@ -2003,4 +2563,79 @@ class ExitEngine:
             if is_long_horizon:
                 state.expiry_candles = 9999
 
-            self._log_reconcile_opened(state)
+            self._log_reconcile_opened(state, horizon_known=horizon_known)
+
+        self._book_orphan_log_entries(res)
+
+
+# ─────────────────────────────────────────────────────────────
+# Hjelpere for foreldreløse logg-linjer og megler-avvik
+# ─────────────────────────────────────────────────────────────
+
+# Kurs i loggen når symbolets desimaler er ukjente: som entry/stop/t1.
+_LOG_PRICE_DECIMALS = 5
+# [RECONCILE-AVVIK] gjelder avvik på «mer enn ett pris-steg». Halvt steg
+# ekstra tar avrunding: boten sender avrundede nivåer, megleren svarer
+# med flyttall.
+_DIVERGENCE_STEPS = 1.5
+
+
+class _OrphanLookup:
+    """Deal-oppslaget for én foreldreløs logg-linje.
+
+    `floor` er hvor langt tilbake det letes. `deals` samler alt megleren
+    har svart så langt (deal-id → deal), på tvers av vinduer.
+    """
+
+    __slots__ = ("deals", "floor", "position_id", "reconciled", "signal_id")
+
+    def __init__(self, position_id: int, signal_id: str, floor: datetime, reconciled: bool) -> None:
+        self.position_id = position_id
+        self.signal_id = signal_id
+        self.floor = floor
+        self.reconciled = reconciled
+        self.deals: dict[int, Any] = {}
+
+
+def _line_position_id(entry: Any) -> int | None:
+    """position_id for en logg-linje (åpen eller lukket), ellers None."""
+    if not isinstance(entry, dict):
+        return None
+    sig = entry.get("signal")
+    if not isinstance(sig, dict):
+        return None
+    position_id = sig.get("position_id")
+    if isinstance(position_id, bool) or not isinstance(position_id, int):
+        return None
+    return position_id
+
+
+def _deal_volumes(deals: list[Any]) -> tuple[int, int]:
+    """(åpnet, lukket) volum i en posisjons deal-liste.
+
+    Samme regnestykke som scripts/backfill_lost_close_pnl.py: åpnet er fylt
+    volum på deals uten closePositionDetail (en avvist åpnings-deal har
+    fylt volum 0), lukket er fylt volum på closing-deals. Er de like,
+    dekker lista hele posisjonens liv. Ellers kan en delvis lukking mangle
+    i summen.
+    """
+    opened = closed = 0
+    for deal in deals:
+        filled = _as_int(getattr(deal, "filledVolume", 0))
+        if deal.HasField("closePositionDetail"):
+            closed += filled or _as_int(getattr(deal.closePositionDetail, "closedVolume", 0))
+        else:
+            opened += filled
+    return opened, closed
+
+
+def _bot_stop(state: TradeState) -> float:
+    """Stoppen boten mener megleren har: den strammeste av `stop_price`
+    og bot-trailen, samme valg som `_update_trail` sender."""
+    stop = state.stop_price or 0.0
+    trail = state.trail_level
+    if trail is None:
+        return stop
+    if not stop:
+        return trail
+    return max(trail, stop) if state.direction == "buy" else min(trail, stop)
