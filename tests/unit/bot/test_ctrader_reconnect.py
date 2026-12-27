@@ -28,6 +28,7 @@ from unittest.mock import MagicMock, call
 import pytest
 from ctrader_open_api.messages.OpenApiMessages_pb2 import (
     ProtoOAAccountAuthReq,
+    ProtoOAGetTrendbarsReq,
     ProtoOAReconcileReq,
 )
 from pydantic import ValidationError
@@ -697,6 +698,21 @@ def test_auth_timeout_default_leaves_room_in_the_reconnect_budget() -> None:
     rc: Any = ReconnectConfig()
     timeouts_in_window = rc.window_sec // rc.account_auth_timeout_sec
     assert timeouts_in_window + 2 <= rc.max_in_window
+
+
+def test_hourly_history_reaches_past_the_longest_closing_time(rig: Rig) -> None:
+    """ATR på 1 time trenger 15 candles. I julen 2026 var Cocoa stengt fra
+    torsdag 24. desember kl. 19 til mandag 28. kl. 10:45, og den har bare ni
+    candles om dagen. Forventet: logger boten inn like før åpning, rekker den
+    tilbake til ettermiddagen onsdag 23."""
+    rig.login()
+
+    asked = [r.payload for r in rig.broker.of_kind(ProtoOAGetTrendbarsReq)]
+    hours = {
+        (r.toTimestamp - r.fromTimestamp) / 3_600_000 for r in asked if r.period == cc.H1_PERIOD
+    }
+
+    assert hours and min(hours) >= 117
 
 
 def test_requested_stop_after_many_breaks_is_not_a_failure(

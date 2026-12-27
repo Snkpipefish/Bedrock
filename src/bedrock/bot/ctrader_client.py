@@ -224,6 +224,11 @@ _HEARTBEAT_INTERVAL_SEC = 25
 _RECONCILE_INTERVAL_SEC = 900  # 15 min — fanger fantom-states mellom reconnects
 _WATCHDOG_INTERVAL_SEC = 30
 
+# Så langt tilbake hentes 1H-candles ved innlogging. ATR trenger 15. Med de 50
+# timene som gjaldt før, var det for få nesten hver søndag og langt ut på
+# mandagen, for markedet er stengt i to døgn (lenger i høytidene).
+_H1_HISTORY_HOURS = 7 * 24
+
 
 # ─────────────────────────────────────────────────────────────
 # Logg-hjelpere — kaster aldri (de kjører i reactor-callbacks)
@@ -921,9 +926,10 @@ class CtraderClient:
     def request_historical_bars(
         self, symbol_id: int, period: int = M15_PERIOD, bars_back: int = 50
     ) -> None:
-        """Hent siste `bars_back` lukkede candles for initialisering.
+        """Hent candlene fra de siste `bars_back` periodene for initialisering.
 
-        Default = 50 × 15m candles. For 1H: kall med period=H1_PERIOD.
+        Det er klokketid: har markedet vært stengt, kommer det færre. Default =
+        50 × 15m. For 1H: kall med period=H1_PERIOD.
         """
         now_ms = int(time.time() * 1000)
         # Beregn minutter-per-bar fra period-enum
@@ -1281,7 +1287,11 @@ class CtraderClient:
         h1_hist_start = hist_start + n * 2.0 + 1.0
         for i, sid in enumerate(sids):
             reactor.callLater(  # type: ignore[attr-defined]
-                h1_hist_start + i * 2.5, self.request_historical_bars, sid, H1_PERIOD
+                h1_hist_start + i * 2.5,
+                self.request_historical_bars,
+                sid,
+                H1_PERIOD,
+                _H1_HISTORY_HOURS,
             )
 
         # Pris-feed spot-subscribe

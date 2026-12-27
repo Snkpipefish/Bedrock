@@ -489,6 +489,48 @@ def test_extra_messages_when_trailing_is_denied_follow_the_setting(bot: Bot) -> 
 
 
 # ─────────────────────────────────────────────────────────────
+# ATR på 1 time mangler
+# ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["brudd", "omstart"])
+def test_swing_rest_waits_for_the_hourly_atr(bot: Bot, restart: bool) -> None:
+    """Rett etter innlogging er bare ATR på 15 minutter lastet, og den er
+    omtrent halvparten. Forventet: stoppen strammes ikke med den. Megleren
+    trailer videre, og boten tar over når time-ATR er på plass."""
+    take_t1(bot)
+    bot.wait()
+    if restart:
+        bot = bot.restart()
+    else:
+        bot.log_in_again()
+        bot.reconcile()
+    bot.entry.atr14[SID], bot.entry.atr14_h1[SID] = [ATR / 2], []
+    before = list(bot.broker.amends)
+
+    _candles(bot, T1, 10, 4)
+    assert bot.broker.amends == before
+    assert bot.broker.stop == pytest.approx(bot.stop_behind(T1 + 10 * PIP, TRAIL))
+
+    bot.set_atr(ATR / 2)
+    _candles(bot, T1, 4)
+    assert bot.broker.stop == pytest.approx(bot.stop_behind(T1 + 4 * PIP, TRAIL / 2))
+
+
+def test_rest_gets_a_trail_at_t1_even_when_the_hourly_atr_is_missing(
+    bot: Bot, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Time-ATR mangler når T1 tas. Forventet: ATR på 15 minutter brukes, for
+    uten den ville resten bare fått break-even. Loggen sier fra."""
+    bot.entry.atr14_h1[SID] = []
+
+    take_t1(bot)
+
+    assert bot.broker.stop == pytest.approx(bot.stop_behind(T1 + 5 * PIP, TRAIL))
+    assert caplog.text.count("time-ATR mangler") == 1
+
+
+# ─────────────────────────────────────────────────────────────
 # Posisjoner boten trailer uten at T1 er solgt
 # ─────────────────────────────────────────────────────────────
 

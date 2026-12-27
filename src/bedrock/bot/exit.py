@@ -637,7 +637,18 @@ class ExitEngine:
         Portert fra `trading_bot.py:_update_trail` (2617-2659)."""
         horizon = (state.horizon or "SCALP").upper()
         if horizon in ("SWING", "MAKRO"):
-            atr = self._entry.get_atr14_h1(symbol_id) or self._entry.get_atr14(symbol_id) or 0.0
+            atr = self._entry.get_atr14_h1(symbol_id) or 0.0
+            # Time-ATR mangler de første minuttene etter innlogging. ATR på 15
+            # minutter er omtrent halvparten, og et trail-nivå løsnes aldri
+            # igjen. Har megleren stoppen, trailer den videre imens.
+            if not atr and not state.stop_confirmed:
+                atr = self._entry.get_atr14(symbol_id) or 0.0
+                if atr:
+                    log.warning(
+                        "[TRAIL] %s — time-ATR mangler. Avstanden regnes av 15-minutters ATR og "
+                        "blir omtrent halvparten av det signalet ber om.",
+                        state.signal_id,
+                    )
         else:
             atr = self._entry.get_atr14(symbol_id) or 0.0
         if not atr:
