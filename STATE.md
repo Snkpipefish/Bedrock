@@ -2,13 +2,48 @@
 
 ## Session log (most recent first)
 
+### 2026-12-27 (d) — boten startet på nytt: trail-rettingene er i drift
+
+**Hva:** Operatør godkjente omstarten («Start på nytt»). Boten kjører nå
+`5a485db`. Bot-koden der er den samme som i `6ad030c`, med alle tre
+trail-rettingene.
+
+**Omstart 17:53:32** (stengt marked, ingen SCALP åpen): [KLAR] 17:53:37,
+fire posisjoner tatt over 17:53:57 med samme stopp, mål og horisont som
+kl. 11:25. Handelsloggen er byte-lik før og etter, konto 439 699,32 NOK.
+Ingen WARNING/ERROR etter oppstart, og ingen stopp eller mål endret.
+
+**Sett i drift:**
+- Megleren svarer at den trailer begge MAKRO-posisjonene, og ikke de to
+  SWING, som ikke har nådd T1. Som ventet.
+- Megleren gir sju døgn med 1H-candles: alle 22 instrumenter fikk 37–50.
+  Ved innloggingen kl. 11:25 fikk alle utenom BTC og ETH null.
+- De faste avstemmingene følger innloggingen 17:53:57 og faller ca. ni
+  minutter etter hvert kvarter, altså ikke samtidig med at candlene lukker.
+
+**Ikke sett ennå:** åpent marked for de fire posisjonene, og et T1-salg
+med den nye koden.
+
+**Se etter:** ved neste T1-salg `[T1-STOPP] … megler har stoppen` ca. 4 s
+etter, og `[TRAIL] … (avstand X, ønsket Y)`. Ellers som før: første fredag
+kveld med åpent marked (ca. 8. jan), token-utløp ca. 11. jan kl. 10:53 og
+første `[ORPHAN-CLOSE]`.
+
+**Fra en annen økt:** `5a485db` (UNICA-rapporten lagres bare når den er
+ny) ble committet 17:53:03, et halvt minutt før omstarten. Boten laster
+ingen av filene, og kontrollen på GitHub er grønn. Andre økter committer
+også i mappa boten kjører fra, så HEAD bør sjekkes i samme kommando som
+omstarten.
+
+**Neste:** hull 5 i innlegget under (et trailet kjøp kan selges for
+tidlig), så trinn 3. Åpent fra 21. des: restart av `bedrock-server`
+(sudo).
+
 ### 2026-12-27 (c) — trail-avstanden etter T1 rettet: resten følger signalet
 
 **Hva:** Operatør godkjente («Rett trailen»). Hull 1 og 2 fra økten
-2026-12-25 (c) er lukket. Rettingen er på main, men **ikke i drift**:
-boten som går nå (startet 11:24:56) har gammel kode. Den tar den nye i
-bruk neste gang den starter, også når den starter av seg selv (exit 79,
-eller PC-en slås på). En planlagt omstart krever ja fra operatør.
+2026-12-25 (c) er lukket. Rettingen er på main, og boten fikk den ved
+omstarten kl. 17:53 (se over).
 
 **Commits:**
 - `ee1768e` avstanden regnes fra kursen megleren måler fra: ask for et salg,
@@ -1620,11 +1655,10 @@ Verifikasjon: pyright 0/0, ruff clean, **pytest 2929/2929 grønt** (5 min).
   90 % [−0,42, +0,75].
   Loggen stemmer med kontoen på øret fra 9. nov. Risiko per handel
   0,5 / 0,25 / 0,125 % (`36d9b30`).
-- **Bot (2026-12-27):** trinn 1 og 2 i tiltakslista og de tre
-  T1-rettingene (`ead29ed`, `a2caa9a`, `3be6a4c`) er i drift. Boten kjører
-  `3be6a4c` (startet 27. des 11:24:56). Trail-rettingene (`ee1768e`,
-  `8a3ecf7`, `6ad030c`) ligger på main og tas i bruk neste gang boten
-  starter, også av seg selv. Skjermvarsel når boten ikke
+- **Bot (2026-12-27):** trinn 1 og 2 i tiltakslista, de tre
+  T1-rettingene (`ead29ed`, `a2caa9a`, `3be6a4c`) og de tre
+  trail-rettingene (`ee1768e`, `8a3ecf7`, `6ad030c`) er i drift. Boten
+  kjører `5a485db` (startet 27. des 17:53:32). Skjermvarsel når boten ikke
   avstemmer (`bedrock-bot-watch.timer`) eller blir liggende død (`OnFailure`),
   nattlig kopi av handelsloggen til `~/bedrock-backup`, feed-arkiv i
   `data/_meta/feed_archive/`. Neste token-utløp ca. 11. jan 2027 kl. 10:53
@@ -2212,10 +2246,11 @@ ferdig og 12.6-rebalansering er gjort.
 
 ## Open questions to user
 
-### Session 2026-12-27 (c) — etter trail-rettingen
+### Session 2026-12-27 (d) — etter omstarten
 
-- **Starte boten på nytt med trail-rettingen?** Den ligger på main. Best
-  mens markedet er stengt og ingen SCALP er åpen.
+- **Rette hull 5 i innlegget 2026-12-27 (c) før trinn 3?** Et trailet kjøp
+  kan selges for tidlig når én candle svinger mer enn trail-avstanden.
+  Rettingen er liten, men krever en ny omstart. Trinn 3 retter det også.
 
 ### Session 2026-12-22 — trinn 1
 
