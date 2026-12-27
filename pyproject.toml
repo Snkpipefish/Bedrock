@@ -60,7 +60,9 @@ dev = [
     "pytest>=8.3",
     "pytest-cov>=5.0",
     "pytest-mock>=3.14",
-    "ruff>=0.6",
+    # Låst: skal være samme versjon som `rev` for ruff-pre-commit i
+    # .pre-commit-config.yaml. Endres den ene, må den andre følge med.
+    "ruff==0.15.12",
     "pyright>=1.1.383",
     "yamllint>=1.35",
     "pre-commit>=3.8",
