@@ -2,22 +2,26 @@
 
 ## Session log (most recent first)
 
-### 2026-12-27 (b) — testene kjører på GitHub igjen
+### 2026-12-27 (b) — testene kjører på GitHub igjen, nå på Python 3.12
 
 **Hva:** Hull 5 fra 2026-12-25 (c) er lukket. Kontrollen på GitHub er
 grønn for første gang siden 7. juli: 4082 tester kjørt, 8 hoppet over.
-Boten er ikke rørt.
+Operatør godkjente også at GitHub tester på Python 3.12, som boten
+bruker («Bytt til 3.12»). Boten er ikke rørt.
 
-**Commit:** `958c455` låser ruff til 0.15.12 i `pyproject.toml`, samme
-versjon som i `.pre-commit-config.yaml`. De to må følge hverandre. Årsak:
-repoet har ingen låsfil, så GitHub hentet ruff 0.17.8, som også formaterer
-kodeblokker i Markdown (`PLAN.md`, `README.md` og tre filer i `docs/`).
+**Commits:**
+- `958c455` låser ruff til 0.15.12 i `pyproject.toml`, samme versjon som i
+  `.pre-commit-config.yaml`. De to må følge hverandre. Årsak: repoet har
+  ingen låsfil, så GitHub hentet ruff 0.17.8, som også formaterer
+  kodeblokker i Markdown (`PLAN.md`, `README.md` og tre filer i `docs/`).
+- `4a432e5` bytter GitHub fra Python 3.10 til 3.12 (ADR-016, erstatter
+  CI-delen av ADR-004). På 3.10 testet GitHub med pandas 2.3.3, for
+  pandas 3 krever nyere Python. Boten har 3.0.2, GitHub nå 3.1.2.
 
 **Kontrollert før push:** stegene i arbeidsflyten i en ren kopi uten
-`data/bedrock.db` og `~/.bedrock`, på Python 3.10.22 med samme pakker som
-GitHub. Testene er også grønne på 3.12 med pandas 3.1.2, og med klokka
-satt til fredag kveld, nyttår, overgang til sommertid og skuddårsdag.
-Ingen tester måtte rettes.
+`data/bedrock.db` og `~/.bedrock`, med samme pakker som GitHub, på både
+3.10 og 3.12. På 3.10 også med klokka satt til fredag kveld, nyttår,
+overgang til sommertid og skuddårsdag. Ingen tester måtte rettes.
 
 **Verdt å vite:**
 - De 8 testene hoppes over når `data/bedrock.db` eller
@@ -25,9 +29,9 @@ Ingen tester måtte rettes.
   GitHub.
 - Bare ruff er låst. En ny pytest eller pandas kan fortsatt gjøre
   kontrollen rød uten at koden er endret.
-- GitHub tester på Python 3.10 med pandas 2.3.3, mens boten kjører 3.12
-  med pandas 3.0.2. Ikke endret.
-- Pyright-steget kan ikke gjøre kontrollen rød (`|| true`). Det melder 169
+- Minsteversjonen i `pyproject.toml` står fortsatt på Python 3.10, men
+  ingenting tester den lenger.
+- Pyright-steget kan ikke gjøre kontrollen rød (`|| true`). Det melder 143
   feil, alle i `tests/` og ingen i `src/`.
 - `test_fng_none_response_returns_empty` gjør et ekte kall til
   api.alternative.me og kaster svaret.
@@ -1504,9 +1508,9 @@ Verifikasjon: pyright 0/0, ruff clean, **pytest 2929/2929 grønt** (5 min).
   Rapport og tiltaksliste:
   https://claude.ai/artifact/SfrjfjyRhnVBx25RwgMzz3
 - **GitHub-kontrollen (2026-12-27):** grønn igjen, og testene kjører ved
-  push til `main` (`958c455`). Kommer flere pusher tett, fullføres bare den
-  siste. Ruff er låst til 0.15.12, samme versjon i `pyproject.toml` og
-  `.pre-commit-config.yaml`.
+  push til `main` på Python 3.12, som boten (`958c455`, `4a432e5`). Kommer
+  flere pusher tett, fullføres bare den siste. Ruff er låst til 0.15.12,
+  samme versjon i `pyproject.toml` og `.pre-commit-config.yaml`.
 - **Drift (2026-12-21):** Comtrade-henteren skrevet om til ett kall per
   måned etter API-endring hos UN (`0291e37`); data til og med aug 2026.
   Ferskhets-terskler rettet for USDA PSD og ENSO, og `crop_progress`
