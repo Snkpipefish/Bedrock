@@ -2,6 +2,38 @@
 
 ## Session log (most recent first)
 
+### 2026-12-27 (b) — testene kjører på GitHub igjen
+
+**Hva:** Hull 5 fra 2026-12-25 (c) er lukket. Kontrollen på GitHub er
+grønn for første gang siden 7. juli: 4082 tester kjørt, 8 hoppet over.
+Boten er ikke rørt.
+
+**Commit:** `958c455` låser ruff til 0.15.12 i `pyproject.toml`, samme
+versjon som i `.pre-commit-config.yaml`. De to må følge hverandre. Årsak:
+repoet har ingen låsfil, så GitHub hentet ruff 0.17.8, som også formaterer
+kodeblokker i Markdown (`PLAN.md`, `README.md` og tre filer i `docs/`).
+
+**Kontrollert før push:** stegene i arbeidsflyten i en ren kopi uten
+`data/bedrock.db` og `~/.bedrock`, på Python 3.10.22 med samme pakker som
+GitHub. Testene er også grønne på 3.12 med pandas 3.1.2, og med klokka
+satt til fredag kveld, nyttår, overgang til sommertid og skuddårsdag.
+Ingen tester måtte rettes.
+
+**Verdt å vite:**
+- De 8 testene hoppes over når `data/bedrock.db` eller
+  `data/_meta/backtest_phase_d_baseline.json` mangler, og det gjør de på
+  GitHub.
+- Bare ruff er låst. En ny pytest eller pandas kan fortsatt gjøre
+  kontrollen rød uten at koden er endret.
+- GitHub tester på Python 3.10 med pandas 2.3.3, mens boten kjører 3.12
+  med pandas 3.0.2. Ikke endret.
+- Pyright-steget kan ikke gjøre kontrollen rød (`|| true`). Det melder 169
+  feil, alle i `tests/` og ingen i `src/`.
+- `test_fng_none_response_returns_empty` gjør et ekte kall til
+  api.alternative.me og kaster svaret.
+
+**Neste:** uendret, se innlegget under.
+
 ### 2026-12-27 — boten startet på nytt: T1-rettingene er i drift
 
 **Hva:** Operatør godkjente omstarten («Start på nytt»). Boten kjører nå
@@ -97,10 +129,8 @@ den første, og `[ORDRE FEIL]` sier hvorfor.
 4. **T1 glemmes når en rest tas over for andre gang** etter en lukking
    megleren avviste: `_log_reconcile_opened` skriver `t1: None` og ingen
    `t1_sale` på den nye linja. Ikke sett i journalen.
-5. **Testene på GitHub har ikke kjørt siden 7. juli.** CI stopper på
-   formatkontrollen: den henter nyeste ruff (0.17.8), her brukes 0.15.12,
-   og den nye vil formatere fem filer annerledes. Lås versjonen i
-   `pyproject.toml`; testene kan ha egne feil der når de kjører igjen.
+5. ~~**Testene på GitHub har ikke kjørt siden 7. juli.**~~ — rettet i
+   `958c455` (se innlegget 2026-12-27 (b)).
 6. Hull 2–7 i økten under står igjen.
 
 **Rapporten** er oppdatert: rettingen er ført opp, og hull 1 og 3 står
@@ -1473,6 +1503,10 @@ Verifikasjon: pyright 0/0, ruff clean, **pytest 2929/2929 grønt** (5 min).
   trail-avstanden for resten etter T1 (hull 1 i økten 2026-12-25 (c)).
   Rapport og tiltaksliste:
   https://claude.ai/artifact/SfrjfjyRhnVBx25RwgMzz3
+- **GitHub-kontrollen (2026-12-27):** grønn igjen, og testene kjører ved
+  push til `main` (`958c455`). Kommer flere pusher tett, fullføres bare den
+  siste. Ruff er låst til 0.15.12, samme versjon i `pyproject.toml` og
+  `.pre-commit-config.yaml`.
 - **Drift (2026-12-21):** Comtrade-henteren skrevet om til ett kall per
   måned etter API-endring hos UN (`0291e37`); data til og med aug 2026.
   Ferskhets-terskler rettet for USDA PSD og ENSO, og `crop_progress`
