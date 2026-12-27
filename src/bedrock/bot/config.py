@@ -345,11 +345,14 @@ class T1CheckConfig(BaseModel):
     målet lukket resten. Boten spør derfor megleren hva den har, og retter
     det som mangler — se `ExitEngine._secure_rest_after_t1`.
 
-    - delay_sec: ventetid fra salget, og fra hvert nytt forsøk, til boten
-      spør. Biblioteket sender meldinger én gang i sekundet, så kortere enn
-      2 s kan være før megleren har behandlet dem.
+    - delay_sec: ventetid fra salget, og fra hver stopp som sendes til
+      resten, til boten spør. Biblioteket sender meldinger én gang i
+      sekundet, så kortere enn 2 s kan være før megleren har behandlet dem.
     - max_attempts: forsøk på rad før det overlates til neste candle og de
       faste avstemmingene hvert 15. minutt.
+    - trailing_attempts: forsøk på rad når megleren har stoppen, men svarer
+      at den ikke trailer. Så godtas svaret, for det har vært feil før, og
+      hver sending kan korte avstanden. To, så ett kan gå tapt.
     - max_quote_age_sec: har kursen stått stille lenger, eller helt siden
       innloggingen, lukker boten ikke resten på den. Da er markedet trolig
       stengt, og lukkingen ville blitt avvist.
@@ -357,6 +360,7 @@ class T1CheckConfig(BaseModel):
 
     delay_sec: float = Field(default=3, ge=2)
     max_attempts: int = Field(default=3, ge=1)
+    trailing_attempts: int = Field(default=2, ge=0)
     max_quote_age_sec: float = Field(default=60, gt=0)
 
     model_config = ConfigDict(extra="forbid")

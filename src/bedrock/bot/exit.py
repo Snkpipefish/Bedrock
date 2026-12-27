@@ -337,6 +337,7 @@ class ExitEngine:
                         )
                     else:
                         state.stop_price = tighter_sl
+                        state.stop_confirmed = False
                         log.info(
                             "[WEEKEND] %s SL strammet: %.5f → %.5f (%.1f×ATR(D1)=%.5f), %s",
                             state.signal_id,
@@ -388,6 +389,9 @@ class ExitEngine:
                         )
                         continue
                     state.remaining_volume = remaining
+                    # En SCALP kan være trailet før T1, med stopp og mål
+                    # bekreftet. Nå skal målet bort.
+                    state.stop_confirmed = False
                     self._set_break_even(state, symbol_id)
                     state.t1_price_reached = True
                     state.t1_hit = True
@@ -489,17 +493,14 @@ class ExitEngine:
             ):
                 if progress > timeout_partial_pct:
                     base_trail = self._resolve_trail_mult(state, hcfg, rules, gp)
-                    # Trail-amenden har ingen egen logglinje. Si her hvilken
-                    # TP den får med (samme svar som `_update_trail` henter).
-                    trail_tp = self._tp_for_sl_amend(state, close)
-                    log.info(
-                        "[TIMEOUT] %s — progress=%.0f%% > %.0f%%. Aktiverer trailing, "
-                        "gir mer tid. Trail sendes %s",
-                        state.signal_id,
-                        progress * 100,
-                        timeout_partial_pct * 100,
-                        f"med TP={trail_tp:.5f}" if trail_tp is not None else "uten TP",
-                    )
+                    if not state.trail_active:
+                        log.info(
+                            "[TIMEOUT] %s — progress=%.0f%% > %.0f%%. Aktiverer trailing, "
+                            "gir mer tid.",
+                            state.signal_id,
+                            progress * 100,
+                            timeout_partial_pct * 100,
+                        )
                     state.trail_active = True
                     self._update_trail(state, close, symbol_id, base_trail * (2 / 3))
                 elif progress > 0.0:
@@ -632,7 +633,7 @@ class ExitEngine:
 
     def _update_trail(self, state: TradeState, close: float, symbol_id: int, mult: float) -> None:
         """Stram trail-nivået når det nye er bedre, og send stoppen til
-        cTrader. Den sendes på hver candle, også når den er uendret.
+        cTrader når megleren ikke alt har den (`_broker_has_stop`).
         Portert fra `trading_bot.py:_update_trail` (2617-2659)."""
         horizon = (state.horizon or "SCALP").upper()
         if horizon in ("SWING", "MAKRO"):
@@ -680,18 +681,52 @@ class ExitEngine:
         # være satt strammere av f.eks. weekend-tighten i P2.5 eller
         # break-even i P3). `_bot_stop` velger den tightere av de to.
         effective_sl = self._round_price(state.symbol_id, _bot_stop(state))
+        if self._broker_has_stop(state, effective_sl):
+            return
         # Hver trail-amend (re)aktiverer server-side trailing fra ny
         # SL-distanse. Når bot/PC går av etter dette, fortsetter cTrader
         # å ratchet'e SL videre uten bot-tilstedeværelse.
         # Trail FØR T1 (SCALP-timeout i P5a, og P3.5 på candlene etter)
         # må ha med TP, ellers fjerner megleren den. Etter T1 svarer
         # hjelperen None, og resten går uten TP som før.
-        self._client.amend_sl_tp(
+        target = self._tp_for_sl_amend(state, close)
+        sent = self._client.amend_sl_tp(
             position_id=state.position_id,
             stop_loss=effective_sl,
-            take_profit=self._tp_for_sl_amend(state, close),
+            take_profit=target,
             trailing_stop_loss=True,
         )
+        if sent is not None and state.remaining_volume and _is_rest_after_t1(state):
+            # Neste candle sender stoppen på nytt hvis megleren ikke har
+            # bekreftet den. Med få kurser lukker en candle sent, og da kan
+            # den neste komme før den faste avstemmingen.
+            self._client.send_reconcile_in(self._config.t1_check.delay_sec)
+        log.info(
+            "[TRAIL] %s — stopp %.*f %s til megler med trailing, %s (avstand %.*f, ønsket %.*f).",
+            state.signal_id,
+            pd,
+            effective_sl,
+            "sendt" if sent is not None else "ble IKKE sendt",
+            f"med TP={target:.5f}" if target is not None else "uten TP",
+            pd,
+            abs(price - effective_sl),
+            pd,
+            trail_dist,
+        )
+
+    def _broker_has_stop(self, state: TradeState, stop: float) -> bool:
+        """Har megleren alt denne stoppen? Da skal den ikke sendes på nytt.
+
+        Megleren trailer med avstanden stoppen hadde til kursen da den ble
+        sendt. Sendes den samme stoppen igjen etter at kursen har trukket seg
+        tilbake, måles avstanden på nytt. Den blir kortere for hver gang og
+        aldri lengre, så resten stoppes ut før signalet ber om det. 9. nov 2026
+        (OIL BRENT #17670201) hadde stoppen stått stille i 2,5 minutter. Den
+        fulgte kursen igjen fra sekundet boten sendte den.
+        """
+        digits = _as_int(self._client.symbol_price_digits.get(state.symbol_id, 5))
+        moved = abs(stop - (state.stop_price or 0.0))
+        return state.stop_confirmed and moved <= _DIVERGENCE_STEPS * 10**-digits
 
     def _exit_quote(self, state: TradeState) -> float:
         """Kursen posisjonen lukkes på nå: ask for et salg, bid for et kjøp
@@ -2826,9 +2861,16 @@ class ExitEngine:
         Har kursen alt passert den, ville megleren avvist den. Da lukkes
         resten, som stoppen ville gjort.
 
+        Stoppen kan være på plass uten trailing: den sto der fra før da
+        endringen ble avvist, eller T1 ble solgt for hånd. Svarer megleren at
+        den ikke trailer, sendes stoppen derfor på nytt, inntil
+        `trailing_attempts` ganger. Så godtas svaret, for det har vært feil før
+        (`_says_trailing`), og hver sending kan korte avstanden. Svarer den ja
+        og senere nei, begynner det på nytt.
+
         Returnerer False når det ikke er en rest etter T1: før T1, og når T1
         er ukjent eller ikke finnes (MAKRO). Der kan stoppen være flyttet for
-        hånd, og boten sier bare fra (`_log_broker_divergence`).
+        hånd, og avstemmingen sender ingenting (`_confirm_trailed_stop`).
         """
         if state.position_id is None or not _is_rest_after_t1(state):
             return False
@@ -2837,24 +2879,27 @@ class ExitEngine:
             digits = _as_int(self._client.symbol_price_digits.get(state.symbol_id, 5))
             broker_stop = _as_float(getattr(pos, "stopLoss", 0))
             target = _as_float(getattr(pos, "takeProfit", 0))
-            # Har megleren trailet videre mens boten var frakoblet, gjelder
-            # den stoppen. Neste candle ville ellers løsnet den.
-            state.stop_price = _tighter_stop(state.direction, state.stop_price, broker_stop)
+            self._adopt_tighter_stop(state, broker_stop)
             stop = self._round_price(state.symbol_id, _bot_stop(state))
             if not stop:
                 return False
             has_stop = abs(broker_stop - stop) <= _DIVERGENCE_STEPS * 10**-digits
-            if has_stop and target <= 0:
+            trailing = _says_trailing(pos)
+            asked_enough = state.trailing_settled or state.stop_attempts >= cfg.trailing_attempts
+            if has_stop and target <= 0 and (trailing or asked_enough):
                 if not state.stop_confirmed:
                     log.info(
-                        "[T1-STOPP] %s pos #%s — megler har stoppen %.*f og ikke noe mål.",
+                        "[T1-STOPP] %s pos #%s — megler har stoppen %.*f og ikke noe mål "
+                        "(trailing ifølge megler: %s).",
                         state.signal_id,
                         state.position_id,
                         digits,
                         stop,
+                        _yes_no(trailing),
                     )
                 state.stop_confirmed = True
                 state.stop_attempts = 0
+                state.trailing_settled = not trailing
                 return True
             state.stop_confirmed = False
             # Har megleren mer enn boten regner med, er T1-salget ikke utført
@@ -2882,29 +2927,79 @@ class ExitEngine:
                 if self._close_all(state, price, "SL-BREACH") and state in self._active_states:
                     self._active_states.remove(state)
                 return True
-            state.stop_attempts += 1
             sent = self._client.amend_sl_tp(
                 position_id=state.position_id, stop_loss=stop, trailing_stop_loss=True
             )
+            if sent is not None:
+                state.stop_attempts += 1
             log.warning(
-                "[T1-STOPP] %s pos #%s — megler har stopp %.*f og mål %.*f, men resten skal ha "
-                "stopp %.*f uten mål. %s (forsøk %d).",
+                "[T1-STOPP] %s pos #%s — megler har stopp %.*f, mål %.*f og trailing: %s. Resten "
+                "skal ha stopp %.*f med trailing og uten mål. %s.",
                 state.signal_id,
                 state.position_id,
                 digits,
                 broker_stop,
                 digits,
                 target,
+                _yes_no(trailing),
                 digits,
                 stop,
-                "Sendt på nytt" if sent is not None else "Kunne ikke sendes nå",
-                state.stop_attempts,
+                f"Sendt på nytt (forsøk {state.stop_attempts})"
+                if sent is not None
+                else "Kunne ikke sendes nå",
             )
             if sent is not None and state.stop_attempts < cfg.max_attempts:
                 self._client.send_reconcile_in(cfg.delay_sec)
         except Exception:
             log.exception("[T1-STOPP] %s — kontrollen feilet", state.signal_id)
         return True
+
+    def _confirm_trailed_stop(self, state: TradeState, pos: Any) -> None:
+        """Har megleren stoppen og målet til en posisjon boten trailer uten at
+        T1 er solgt: en SCALP der tiden er ute, eller en med ukjent T1?
+
+        Her sendes ingenting. Mangler noe, sender neste candle det på nytt.
+        Svarer megleren at den ikke trailer, holdes bekreftelsen igjen bare én
+        gang på rad. Svaret har vært feil før (`_says_trailing`), og ellers
+        ville stoppen blitt sendt på hver candle.
+        """
+        if (state.horizon or "").upper() == "MAKRO":
+            return  # trailes av megleren alene
+        trailing = _says_trailing(pos)
+        if state.trail_level is None and not trailing:
+            # Ikke trailet ennå, eller slått av for hånd rett etter en omstart.
+            state.stop_confirmed = False
+            return
+        digits = _as_int(self._client.symbol_price_digits.get(state.symbol_id, 5))
+        slack = _DIVERGENCE_STEPS * 10**-digits
+        broker_stop = _as_float(getattr(pos, "stopLoss", 0))
+        broker_target = _as_float(getattr(pos, "takeProfit", 0))
+        self._adopt_tighter_stop(state, broker_stop)
+        state.stop_confirmed = (
+            abs(broker_stop - _bot_stop(state)) <= slack
+            and abs(broker_target - state.t1_price) <= slack  # 0 når T1 er ukjent
+            and (trailing or state.trailing_settled)
+        )
+        state.trailing_settled = not trailing
+
+    def _adopt_tighter_stop(self, state: TradeState, broker_stop: float) -> None:
+        """Har megleren trailet videre mens boten var frakoblet, eller er
+        stoppen strammet for hånd, gjelder den stoppen. Neste candle ville
+        ellers løsnet den."""
+        digits = _as_int(self._client.symbol_price_digits.get(state.symbol_id, 5))
+        known = _bot_stop(state)
+        state.stop_price = _tighter_stop(state.direction, state.stop_price, broker_stop)
+        if abs(_bot_stop(state) - known) > _DIVERGENCE_STEPS * 10**-digits:
+            log.info(
+                "[RECONCILE] %s pos #%s — megler har strammere stopp (%.*f) enn boten visste om "
+                "(%.*f). Boten bruker meglerens.",
+                state.signal_id,
+                state.position_id,
+                digits,
+                broker_stop,
+                digits,
+                known,
+            )
 
     @staticmethod
     def _adopt_smaller_volume(state: TradeState, pos: Any) -> None:
@@ -2954,10 +3049,10 @@ class ExitEngine:
             )
             if managed is not None:
                 # Styres allerede: ikke ta over på nytt. Resten etter T1 skal
-                # ha stoppen boten ga den. For andre sies det bare fra hvis
-                # megleren har en annen SL/TP enn boten tror.
+                # ha stoppen boten ga den. For andre sendes ingenting herfra.
                 self._adopt_smaller_volume(managed, pos)
                 if not self._secure_rest_after_t1(managed, pos):
+                    self._confirm_trailed_stop(managed, pos)
                     self._log_broker_divergence(managed, pos)
                 continue
             if self._close_is_underway(pos.positionId):
@@ -3079,7 +3174,7 @@ class ExitEngine:
             tp_str = "T1=solgt" if t1_sold else f"T1={tp:.5f}" if has_tp else "T1=ukjent"
             log.info(
                 "[RECONCILE] Tok over posisjon %s #%d %s @ %.5f SL=%.5f %s "
-                "horisont=%s trail_active=%s",
+                "horisont=%s trail_active=%s (trailing ifølge megler: %s)",
                 label,
                 pos.positionId,
                 direction,
@@ -3088,6 +3183,7 @@ class ExitEngine:
                 tp_str,
                 log_horizon,
                 state.trail_active,
+                _yes_no(_says_trailing(pos)),
             )
             if t1_sold:
                 log.info(
@@ -3171,7 +3267,8 @@ class ExitEngine:
                 state.expiry_candles = 9999
 
             self._log_reconcile_opened(state, horizon_known=horizon_known, sent=sent)
-            self._secure_rest_after_t1(state, pos)
+            if not self._secure_rest_after_t1(state, pos):
+                self._confirm_trailed_stop(state, pos)
 
         self._book_orphan_log_entries(res)
 
@@ -3283,6 +3380,17 @@ def _tighter_stop(direction: str, a: float, b: float) -> float:
     if not a or not b:
         return a or b
     return max(a, b) if direction == "buy" else min(a, b)
+
+
+def _says_trailing(pos: Any) -> bool:
+    """Sier megleren at den trailer posisjonen? Et ja er til å stole på. I des
+    2021 svarte API-et nei også for posisjoner som ble trailet
+    (https://community.ctrader.com/forum/connect-api-support/37239/)."""
+    return getattr(pos, "trailingStopLoss", False) is True
+
+
+def _yes_no(answer: bool) -> str:
+    return "ja" if answer else "nei"
 
 
 def _is_rest_after_t1(state: TradeState) -> bool:

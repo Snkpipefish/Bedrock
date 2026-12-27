@@ -23,6 +23,7 @@ from unittest.mock import MagicMock
 from ctrader_open_api.messages.OpenApiMessages_pb2 import (
     ProtoOAExecutionEvent,
     ProtoOAReconcileRes,
+    ProtoOATrailingSLChangedEvent,
 )
 from ctrader_open_api.messages.OpenApiModelMessages_pb2 import ProtoOADeal, ProtoOAExecutionType
 
@@ -47,7 +48,8 @@ class Broker:
     """Megleren: én posisjon med volum, stopp, mål og handler.
 
     Felt som mangler i en stoppendring fjernes, og en stopp kursen alt har
-    passert, avvises.
+    passert, avvises. Med trailing følger stoppen kursen i den avstanden den
+    hadde da den ble sendt, og går aldri tilbake.
     """
 
     def __init__(self, direction: str = "buy") -> None:
@@ -56,6 +58,8 @@ class Broker:
         self.volume = 0
         self.stop = self.target = 0.0
         self.trailing = False
+        self.denies_trailing = False  # svar nei selv om den er på; det har skjedd
+        self.distance = 0.0
         self.deals: list[Any] = []
         self.events: deque[Any] = deque()
         self.sales: list[int] = []  # volum per lukking boten har bedt om
@@ -107,6 +111,7 @@ class Broker:
             return SENT
         self.stop, self.target = stop_loss or 0.0, take_profit or 0.0
         self.trailing = bool(trailing_stop_loss)
+        self.distance = abs(self.exit_price - self.stop)
         return SENT
 
     def request_position_deals(
@@ -119,6 +124,23 @@ class Broker:
         )
 
     # ── det megleren gjør ───────────────────────────────────────
+    def move(self, bid: float) -> None:
+        """Kursen flytter seg, og trailingen følger etter."""
+        self.bid = bid
+        if not self.trailing:
+            return
+        if self.direction == "buy":
+            stop = max(self.stop, round(self.exit_price - self.distance, 5))
+        else:
+            stop = min(self.stop, round(self.exit_price + self.distance, 5))
+        if stop != self.stop:
+            self.stop = stop
+            event = ProtoOATrailingSLChangedEvent()
+            event.ctidTraderAccountId = event.orderId = 1
+            event.positionId, event.stopPrice = POSITION_ID, stop
+            event.utcLastUpdateTimestamp = 0
+            self.events.append(event)
+
     def open(self, label: str) -> None:
         self.volume, self.label = VOLUME, label
         self.events.append(self._event(self._deal(VOLUME, ENTRY)))
@@ -153,7 +175,7 @@ class Broker:
         pos.swap = 0
         pos.price = ENTRY
         pos.stopLoss, pos.takeProfit = self.stop, self.target
-        pos.trailingStopLoss = self.trailing
+        pos.trailingStopLoss = self.trailing and not self.denies_trailing
         pos.tradeData.symbolId = SID
         pos.tradeData.volume = self.volume
         pos.tradeData.tradeSide = 1 if self.direction == "buy" else 2
@@ -236,7 +258,7 @@ class Bot:
         self.entry.set_manage_open_positions(self.exit.manage_open_positions)
         self.entry.on_symbols_ready(client)
         self.entry.ema9[SID] = [ENTRY]
-        self.entry.atr14[SID] = [ATR]
+        self.set_atr(ATR)
 
     def restart(self) -> Bot:
         """Prosessen dør og starter igjen; første avstemming tar over."""
@@ -246,6 +268,17 @@ class Bot:
         fresh = Bot(self.broker, self.config, self.folder)
         fresh.reconcile()
         return fresh
+
+    def log_in_again(self) -> None:
+        """Forbindelsen er tilbake etter et brudd. Meldingene fra imens er
+        tapt, og candlene og ATR må lastes på nytt."""
+        self.broker.events.clear()
+        self.broker.checks.clear()
+        self.entry.on_symbols_ready(self.client)
+
+    def set_atr(self, atr: float) -> None:
+        """Samme ATR på 15 minutter (SCALP) og på 1 time (SWING)."""
+        self.entry.atr14[SID] = self.entry.atr14_h1[SID] = [atr]
 
     def reconcile(self) -> None:
         self.exit.on_reconcile(self.broker.reconcile())
@@ -282,6 +315,7 @@ class Bot:
         self.states.append(state)
         self.broker.stop, self.broker.target = state.stop_price, state.t1_price
         self.broker.trailing = horizon == "MAKRO"
+        self.broker.distance = abs(self.broker.exit_price - self.broker.stop)
         self.broker.open(f"SE-{state.signal_id}")
         self.receive()
         assert state.phase == TradePhase.IN_TRADE
@@ -293,6 +327,8 @@ class Bot:
             event = self.broker.events.popleft()
             if isinstance(event, SimpleNamespace):
                 self.exit.on_order_error(event)
+            elif isinstance(event, ProtoOATrailingSLChangedEvent):
+                self.exit.on_trailing_sl_changed(event)
             else:
                 self.exit.on_execution(event)
         self.broker.selling = False
@@ -309,13 +345,14 @@ class Bot:
         return waits
 
     def quote(self, bid: float) -> None:
-        self.broker.bid = bid
+        self.broker.move(bid)
         self.client.last_bid[SID], self.client.last_ask[SID] = bid, self.broker.ask
 
     def candle(self, close: float, *, bid: float | None = None) -> None:
         """Neste candle lukker på `close`, og svarene fra megler kommer.
         `bid` er kursen nå når den er en annen: live-candles har close = low."""
         self.quote(close if bid is None else bid)
+        self.receive()
         self.exit.manage_open_positions(
             SID,
             Candle(

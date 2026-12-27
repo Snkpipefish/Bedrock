@@ -31,7 +31,6 @@ from tests.logical.bot_rig import (
     PIP,
     POSITION_ID,
     SENT,
-    SID,
     STOP,
     SWING_TRAIL,
     T1,
@@ -112,8 +111,8 @@ def test_break_even_is_kept_when_the_broker_refused_it_before_the_restart(bot: B
     """Megleren avviste stopp-endringene ved T1, og boten starter på nytt før
     neste candle. Trailen er lengre enn veien til T1, som for SCALP i sølv.
     Forventet: resten får break-even på neste candle, som uten omstart."""
-    wide = [T1 - ENTRY]
-    bot.entry.atr14[SID] = wide
+    wide = T1 - ENTRY
+    bot.set_atr(wide)
     bot.broker.refuse_amends = True
     take_t1(bot)
     bot.broker.refuse_amends = False
@@ -121,7 +120,7 @@ def test_break_even_is_kept_when_the_broker_refused_it_before_the_restart(bot: B
     assert bot.broker.stop == STOP < break_even
 
     fresh = bot.restart()
-    fresh.entry.atr14[SID] = wide
+    fresh.set_atr(wide)
     fresh.candle(T1 + 5 * PIP)
 
     assert fresh.broker.stop == pytest.approx(break_even)
@@ -775,9 +774,9 @@ def _friday_evening(bot: Bot) -> None:
 
 @pytest.mark.parametrize("restart", [False, True], ids=["uten-omstart", "etter-omstart"])
 def test_weekend_stop_never_moves_the_stop_back_after_t1(bot: Bot, restart: bool) -> None:
-    """Trail-stoppen står nærmere kursen enn helge-stoppen. Forventet: ingen
-    endring sendt fredag kveld flytter stoppen bakover eller slår av
-    trailingen, heller ikke for et øyeblikk."""
+    """Trail-stoppen står nærmere kursen enn helge-stoppen. Forventet: stoppen
+    blir stående. Sendes det noe fredag kveld, flytter det den ikke bakover
+    og slår ikke av trailingen, heller ikke for et øyeblikk."""
     take_t1(bot)
     bot.candle(T1 + 60 * PIP)
     trail = bot.broker.stop
@@ -789,14 +788,15 @@ def test_weekend_stop_never_moves_the_stop_back_after_t1(bot: Bot, restart: bool
     bot.candle(T1 + 60 * PIP)
 
     sent = bot.broker.amends[before:]
-    assert sent
     assert all(a["stop"] >= trail and a["trailing"] is True for a in sent), sent
+    assert (bot.broker.stop, bot.broker.trailing) == (trail, True)
 
 
 def test_weekend_stop_that_is_tighter_keeps_the_trailing(bot: Bot) -> None:
     """Helge-stoppen er strammere enn trailen (stor intradag-ATR). Forventet:
     den settes, og trailingen hos megler fortsetter."""
-    bot.entry.atr14[SID] = [80 * PIP]
+    bot.config.weekend.sl_atr_mult = 1.0
+    bot.set_atr(80 * PIP)
     take_t1(bot)
     _friday_evening(bot)
     before = len(bot.broker.amends)

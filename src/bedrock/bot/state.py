@@ -94,10 +94,15 @@ class TradeState:
     peak_progress: float = 0.0  # høyeste urealisert fremgang mot T1 (0–1+)
     trail_level: float | None = None  # nåværende trailing stop-nivå
     trail_active: bool = False  # trailing aktivert (etter T1 eller P5a)
-    # Resten etter T1: har megleren stoppen boten ga den, og forsøk på rad på
-    # å få den dit (`ExitEngine._secure_rest_after_t1`).
+    # Posisjoner boten trailer: megleren har sagt at den har stoppen (og målet)
+    # boten ga den. Da sendes ikke den samme stoppen på nytt.
     stop_confirmed: bool = False
+    # Resten etter T1: hvor mange ganger på rad stoppen er sendt på nytt uten
+    # at megleren har bekreftet den (`ExitEngine._secure_rest_after_t1`).
     stop_attempts: int = 0
+    # Megleren har svart at den ikke trailer. Neste nei godtas, til den svarer
+    # ja.
+    trailing_settled: bool = False
     reconciled: bool = False  # Overtatt via reconcile (grace period for EMA9)
     # M10: Broker-SL/TP ved reconcile-tidspunkt — brukes til å varsle
     # hvis botens trail/BE-logikk overskriver manuelt satte verdier.

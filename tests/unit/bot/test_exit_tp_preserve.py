@@ -471,8 +471,8 @@ def test_scalp_timeout_trail_before_t1_sends_tp(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Timeout med progress over terskelen starter trail FØR T1. Amenden
-    skal ha ny SL, server-trailing og TP = T1, og `[TIMEOUT]`-linja skal
-    si hvilken TP som følger med (trail-amenden har ingen egen logglinje)."""
+    skal ha ny SL, server-trailing og TP = T1, og `[TRAIL]`-linja skal
+    si hvilken TP som følger med."""
     client = _client_stub(digits=5, bid=1.0840, ask=1.08408)
     states: list[TradeState] = []
     entry, ex = _engines(client, safety, config, states, tmp_path)
@@ -495,10 +495,11 @@ def test_scalp_timeout_trail_before_t1_sends_tp(
     assert amends[0]["trailing_stop_loss"] is True
     assert amends[0]["take_profit"] == 1.085
     client.close_position.assert_not_called()
-    lines = _log_lines(caplog, "[TIMEOUT]")
+    lines = _log_lines(caplog, "[TIMEOUT]") + _log_lines(caplog, "[TRAIL]")
     assert [r.getMessage() for r in lines] == [
-        "[TIMEOUT] sig-1 — progress=80% > 50%. Aktiverer trailing, gir mer tid. "
-        "Trail sendes med TP=1.08500"
+        "[TIMEOUT] sig-1 — progress=80% > 50%. Aktiverer trailing, gir mer tid.",
+        "[TRAIL] sig-1 — stopp 1.08233 sendt til megler med trailing, med TP=1.08500 "
+        "(avstand 0.00167, ønsket 0.00167).",
     ]
 
 
@@ -562,9 +563,9 @@ def test_scalp_timeout_trail_sends_no_tp_when_bid_is_past_t1(
     assert amends[0]["trailing_stop_loss"] is True
     assert amends[0].get("take_profit") is None
     client.close_position.assert_not_called()
-    lines = _log_lines(caplog, "[TIMEOUT]")
+    lines = _log_lines(caplog, "[TRAIL]")
     assert len(lines) == 1
-    assert lines[0].getMessage().endswith("Trail sendes uten TP")
+    assert "med trailing, uten TP" in lines[0].getMessage()
 
 
 def test_reconciled_scalp_with_known_t1_timeout_trail_sends_tp(

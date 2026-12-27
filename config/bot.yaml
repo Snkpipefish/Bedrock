@@ -200,17 +200,22 @@ reloadable:
   # Kontroll hos megler etter T1-salget (2026-12-25): stoppen og trailingen
   # til resten sendes i samme øyeblikk som salget, og 22. des slo de aldri
   # inn (SILVER #17806440). Boten spør megleren hva den har, og sender
-  # stoppen på nytt hvis den mangler.
-  #   delay_sec:         sekunder fra salget, og fra hvert nytt forsøk, til
-  #                      boten spør
+  # stoppen på nytt hvis den mangler, eller hvis megleren svarer at den ikke
+  # trailer.
+  #   delay_sec:         sekunder fra salget, og fra hver stopp som sendes til
+  #                      resten, til boten spør
   #   max_attempts:      forsøk på rad før neste candle eller faste avstemming
   #                      (15 min) tar over
+  #   trailing_attempts: forsøk på rad når megleren har stoppen, men svarer at
+  #                      den ikke trailer. Så godtas svaret. Lavt, for hver
+  #                      sending kan korte avstanden
   #   max_quote_age_sec: har kursen passert stoppen, lukkes resten — men
   #                      ikke når kursen har stått stille lenger enn dette,
   #                      eller helt siden innloggingen (stengt marked)
   t1_check:
     delay_sec: 3
     max_attempts: 3
+    trailing_attempts: 2
     max_quote_age_sec: 60
 
   # Lukkinger boten gikk glipp av (2026-12-22): megler lukker en posisjon
