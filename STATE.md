@@ -2,6 +2,144 @@
 
 ## Session log (most recent first)
 
+### 2026-12-27 (c) — trail-avstanden etter T1 rettet: resten følger signalet
+
+**Hva:** Operatør godkjente («Rett trailen»). Hull 1 og 2 fra økten
+2026-12-25 (c) er lukket. Rettingen er på main, men **ikke i drift**:
+boten som går nå (startet 11:24:56) har gammel kode. Den tar den nye i
+bruk neste gang den starter, også når den starter av seg selv (exit 79,
+eller PC-en slås på). En planlagt omstart krever ja fra operatør.
+
+**Commits:**
+- `ee1768e` avstanden regnes fra kursen megleren måler fra: ask for et salg,
+  bid for et kjøp. Før fikk et salg kortere avstand når candlen hadde
+  snudd (BRENT #17670201 9. nov: 1,18 i stedet for 1,43).
+- `8a3ecf7` stoppen sendes ikke på nytt når megleren har den. Avstemmingen
+  bekrefter stopp og mål (`stop_confirmed`), og etter T1 spør boten også
+  3 s etter hver ny stopp. Svarer megleren at den ikke trailer resten,
+  sendes stoppen inntil to ganger til (`trailing_attempts`, ny i
+  `bot.yaml`), så godtas svaret (`trailing_settled`).
+- `6ad030c` SWING trailes på time-ATR også etter helg og innlogging: 7 døgn
+  med 1H-candles i stedet for 50 klokketimer, og ingen stramming på
+  ATR(15m) mens megleren har en bekreftet stopp.
+
+**Tilbake til gammel kode**, om det trengs: `git revert 6ad030c 8a3ecf7
+ee1768e` og omstart (prøvd i en kopi). Ta alle tre: `8a3ecf7` alene gir
+konflikt, og gammel kode avviser den nye nøkkelen i `bot.yaml`.
+
+**Historien, rettet:** boten har sendt stoppen på hver candle siden
+`a7829fd` (13. mai), men avstanden krympet først for godt fra `2b426ab`
+(19. sep), da boten begynte å overta stoppen megleren har trailet fram.
+Simulert på gammel kode: en SWING-rest ble holdt i 24 timer (median) til
+og med 18. sep, og 4 timer etter. MAKRO er ikke rammet.
+
+**Hvor sikkert er det at megleren måler på nytt?** Sett i én handel,
+BRENT 9. nov, og den stemmer med offentlige 5-minutters kurser. Sendes
+ingenting, holder megleren avstanden: EURUSD MAKRO lå 109–112 pips fra
+beste kurs hver gang fra 24. nov til i dag. Skulle det være feil, gjør
+rettingen ingen skade; boten sender bare færre meldinger.
+
+**Virkning, simulert (samme kurser, 300 rester per rad):**
+
+| | før | nå |
+|---|---|---|
+| SWING uten trend: levetid (median) | 4,0 t | 22,8 t |
+| SWING uten trend: avstand ved slutt (signalet: 35 pips) | 2,6 | 34,1 |
+| SWING uten trend: snitt i pips | 0,1 ± 0,7 | 0,4 ± 1,9 |
+| SWING, 1 pip per time med handelen: snitt i pips | +4 | +56 |
+| SWING, 1 pip per time mot: snitt i pips | −3 | −20 |
+| SCALP uten trend: levetid (median) | 1,2 t | 3,2 t |
+| SCALP med EMA9-exit: levetid (median) | 1,0 t | 1,2 t |
+
+**Ærlig om gevinsten:** ingen målbar forskjell i snitt. Vinnere løper
+lenger, men resultatene svinger mer, og flere rester holdes over helg.
+Bare én ekte rest er rammet: BRENT 9. nov tjente 5 062 kr på resten, og
+ville tjent ca. 3 600 kr med rettingen (stoppen truffet ca. kl. 21:15,
+etter offentlige 5-minutterskurser). Kursen snudde raskt etter fallet,
+og da er kort avstand en fordel. Rester etter T1 er sjeldne: T1 er nådd
+i åtte handler siden 9. nov. Seks ble solgt helt av megleren på målet,
+også alle fem SWING. To ble delt, begge SCALP-salg.
+
+**Valg som ikke er opplagte:**
+- Er break-even strammere enn trailen når T1 nås, bestemmer den
+  avstanden (SILVER 22. des: 0,42 av 0,63). Beholdt, for da trailer
+  megleren også når PC-en er av.
+- Nivået regnes fra det dårligste av candlens close og kursen nå. Med
+  bare kursen nå ville et kjøp etter en sterk candle fått falsk
+  `[TRAIL STOP]`.
+
+**Kontrollert:** hele testsettet grønt (4189 tester, 1047 av dem om
+boten). De 333 om stopp og trail består også med klokka satt til
+fredag kveld, nyttår, sommertid, mandag kl. 00:20 og skuddårsdag. Ruff
+og pyright rene, 119 av 119 innlagte feil avsløres. I 1200 tilfeldige
+forløp krympet avstanden 3753 ganger med gammel kode og 2 med ny, begge
+med vilje (meldingen ved T1-salget og helge-strammingen). Stoppen ble
+løsnet 22 ganger før og aldri nå. Før T1 (utenom SCALP der tiden er ute
+og ukjent T1) og for MAKRO sender boten det samme som før. Hele boten i
+simulator: 12 perioder med avviste og tapte endringer, salg for hånd og
+fredag kveld, og to med dvale, brudd og omstarter, uten avvik. Tørrkjørt
+på de fire ekte posisjonene: ingen kall sendt, loggen urørt.
+
+**Gransket** i to runder av uavhengige granskere. Den første (fem, og to
+som prøvde funnene) gjaldt første utgave. Derfra kommer at avstanden til
+et salg regnes fra ask, og at et ja om trailing nullstiller forsøkene.
+Den andre (to) fant to ting i koden som er rettet: en sen candle kunne gi
+en ekstra sending etter T1, og en gammel bekreftelse kunne bli stående
+etter et håndgrep etter en omstart. En etterprøver kjørte alle elleve
+funnene, også mot koden på main: ingen må rettes før omstart.
+
+**Kjente hull (ikke rettet):**
+1. GOLD #17777623 og US100 #17809583 mangler `trail_atr_mult` i loggen og
+   trailes etter omstart med reserveverdiene 3,5 og 2,8 i stedet for 4,0
+   og 3,5. Å føre det inn krever stoppet bot og ja fra operatør.
+2. Sperren mot mandagsgap virker nå også etter innlogging søndag etter
+   ca. kl. 11, for det som åpner kl. 00 (gull, sølv, platina, indekser,
+   WTI og gass). Valuta (åpner søndag 23), Brent (02) og kobber (08)
+   dekkes fortsatt ikke, for sperren gjelder bare mandag kl. 00–01.
+3. SCALP der tiden er ute, og ukjent T1: en stopp eller et mål som er
+   fjernet for hånd, kommer tilbake opptil 15 min senere enn før. For
+   andre før T1 kommer det først tilbake ved neste omstart, som før. En
+   stopp strammet for hånd før T1 løsnes når T1 tas, som før.
+4. ATR regnet på live-candles er ca. 1,2 ganger den fra historikken, så
+   avstanden kan bli litt kortere etter en innlogging. Hører til trinn 3.
+5. Er en candle bredere enn trail-avstanden, kan et trailet kjøp selges
+   som `[SL-BREACH]` mens kursen står godt over stoppen, for live-candles
+   har close = low. Mest utsatt er resten etter T1 og SCALP der tiden er
+   ute. Ikke sett siden 9. nov, og sjeldnere enn før: på ekte
+   minuttkurser 2 av 56 SWING-kjøp (16 før) og 17 av 138 SCALP-kjøp (42
+   før). Trinn 3 retter det. Raskere: la vakten (P0) også kreve
+   `_price_has_passed` når kursen er kjent. Prøvd i en kopi: ingen slike
+   salg, og alle 1047 bot-tester grønne. Prisen er at vakten da venter
+   når kursen bare var innom forbi en stopp megleren mangler.
+6. Avviser megleren T1-stoppen og de to neste forsøkene, bestilles ingen
+   kontroll etter det tredje. Lukker en candle før neste avstemming
+   (opptil 15 min), sendes stoppen én gang til, og avstanden måles på
+   nytt.
+7. Lukker en candle sent (få kurser), kan den neste komme før
+   avstemmingen. For SCALP før T1 og ukjent T1 sendes en ny stopp da én
+   gang ekstra. 30 av 549 par candler siden 9. nov manglet avstemming
+   imellom, alle i mais, hvete, soya og bomull, der boten ikke har hatt
+   noen handel.
+8. Slår to sendinger på rad ikke inn mens stoppen alt står riktig, godtar
+   boten at megleren ikke trailer. Stoppen følger da ikke kursen før
+   botens egen trail blir strammere, eller boten starter på nytt. Krever
+   i praksis at trailingen er slått av for hånd, eller ukjent T1.
+9. Hull 3, 4 og 6 i 2026-12-25 (c) står igjen.
+
+**Tidspunkt for omstart:** helst to minutter eller mer etter et kvarter.
+Den faste avstemmingen holder tidspunktet så lenge boten går, og bør ikke
+falle sammen med at candlene lukker.
+
+**Se etter etter neste omstart:** `[INIT-1H] GOLD: 50 1H-candles lastet`
+(mange flere enn før på en søndag) innen to minutter, og `trailing ifølge
+megler: ja` for de to MAKRO-posisjonene. Ved neste T1-salg: `[TRAIL] …
+(avstand X, ønsket Y)`, og `[T1-STOPP] … megler har stoppen` ca. 4 s
+etter.
+
+**Neste:** omstart av boten (krever ja). Så trinn 3 (candle-close fra
+siste bid, én bar per sesjon, med skyggekjøring). Åpent fra 21. des:
+restart av `bedrock-server` (sudo).
+
 ### 2026-12-27 (b) — testene kjører på GitHub igjen, nå på Python 3.12
 
 **Hva:** Hull 5 fra 2026-12-25 (c) er lukket. Kontrollen på GitHub er
@@ -105,27 +243,15 @@ før T1 og for MAKRO. Tørrkjørt på de fire ekte posisjonene: tatt over som
 i dag, ingen kall sendt, loggen urørt.
 
 **Se etter ved neste T1-salg:** `[T1-STOPP] … megler har stoppen … og ikke
-noe mål` ca. 4 s etter salget. Står det `Sendt på nytt`, avviste megleren
-den første, og `[ORDRE FEIL]` sier hvorfor.
+noe mål` ca. 4 s etter salget. Står det `Sendt på nytt` og de to stoppene
+i linja er ulike, avviste megleren den første, og `[ORDRE FEIL]` sier
+hvorfor. Er de like og det står `trailing: nei` (fra `8a3ecf7`), hadde
+megleren stoppen, og boten sender den inntil to ganger ekstra.
 
 **Kjente hull (ikke rettet, egne oppgaver):**
-1. **Trail-avstanden for resten etter T1 krymper** (siden `a7829fd`,
-   13. mai). `_update_trail` sender stoppen med trailing på hver candle,
-   også når den er uendret, og megleren ser ut til å måle avstanden på
-   nytt fra kursen akkurat da. Sett én gang: BRENT #17670201 9. nov sto
-   stille på 90,81 fra 20:42:30 og begynte å følge kursen igjen 20:45:01,
-   rett etter at boten sendte den. Simulert lever en SWING-rest ca. 4
-   timer i stedet for ca. 20. Med trend koster det gevinst, i motgang
-   sparer det litt. Forslag, prøvd av to etterprøvere: ikke send når
-   stoppen er uendret og `stop_confirmed`, og regn den som bekreftet bare
-   når megleren også har trailing på. SCALP trailet før T1 trenger egen
-   løsning.
-2. **ATR(1H) mangler på mandager.** Boten henter 50 klokketimer
-   1H-historikk; etter en helg er det færre enn de 15 candlene som
-   trengs. SWING-resten trailes da med ATR(15m), ca. halv avstand. Samme i
-   ca. 50 s etter hver innlogging. Har ikke rammet noen ennå. Forslag:
-   hent 120 timer, og behold forrige ATR til den nye er klar.
-   Mandag-gap-sperren leser samme candles og må vurderes samtidig.
+1. ~~**Trail-avstanden for resten etter T1 krymper.**~~ — rettet i
+   `ee1768e` og `8a3ecf7` (se innlegget 2026-12-27 (c)).
+2. ~~**ATR(1H) mangler på mandager.**~~ — rettet i `6ad030c` (samme innlegg).
 3. **Inngang på feil side av stoppen:** 7 av 579 handler, sist 8. okt
    (US100 #17260987), til sammen −253 NOK; ingen av de 30 ordrene siden
    9. nov. `_passes_fill_guard` og `risk_per_unit` måler bare avstanden
@@ -1496,16 +1622,16 @@ Verifikasjon: pyright 0/0, ruff clean, **pytest 2929/2929 grønt** (5 min).
   0,5 / 0,25 / 0,125 % (`36d9b30`).
 - **Bot (2026-12-27):** trinn 1 og 2 i tiltakslista og de tre
   T1-rettingene (`ead29ed`, `a2caa9a`, `3be6a4c`) er i drift. Boten kjører
-  `3be6a4c` (startet 27. des 11:24:56). Skjermvarsel når boten ikke
+  `3be6a4c` (startet 27. des 11:24:56). Trail-rettingene (`ee1768e`,
+  `8a3ecf7`, `6ad030c`) ligger på main og tas i bruk neste gang boten
+  starter, også av seg selv. Skjermvarsel når boten ikke
   avstemmer (`bedrock-bot-watch.timer`) eller blir liggende død (`OnFailure`),
   nattlig kopi av handelsloggen til `~/bedrock-backup`, feed-arkiv i
   `data/_meta/feed_archive/`. Neste token-utløp ca. 11. jan 2027 kl. 10:53
   er første ekte prøve av ny innlogging.
 - **Grunnfeil funnet, ikke rettet (trinn 3–5):** flere D1-rader per dag
   (ATR 0,60 av ekte), live-candles close = low, oppetid ca. 30 %. Score og
-  nivåer viser ingen målbar kant på 1–10 dager. I tillegg krymper
-  trail-avstanden for resten etter T1 (hull 1 i økten 2026-12-25 (c)).
-  Rapport og tiltaksliste:
+  nivåer viser ingen målbar kant på 1–10 dager. Rapport og tiltaksliste:
   https://claude.ai/artifact/SfrjfjyRhnVBx25RwgMzz3
 - **GitHub-kontrollen (2026-12-27):** grønn igjen, og testene kjører ved
   push til `main` på Python 3.12, som boten (`958c455`, `4a432e5`). Kommer
@@ -2086,11 +2212,10 @@ ferdig og 12.6-rebalansering er gjort.
 
 ## Open questions to user
 
-### Session 2026-12-25 (c) — etter T1-rettingene
+### Session 2026-12-27 (c) — etter trail-rettingen
 
-- **Skal resten etter T1 holde trail-avstanden signalet ber om?** I dag
-  krymper den for hver candle (hull 1 i innlegget). Rettingen er liten,
-  men vinnere holdes lenger. Anbefalt som neste steg.
+- **Starte boten på nytt med trail-rettingen?** Den ligger på main. Best
+  mens markedet er stengt og ingen SCALP er åpen.
 
 ### Session 2026-12-22 — trinn 1
 
