@@ -101,6 +101,31 @@ def test_parse_extracts_crush() -> None:
     assert parsed["crush_yoy_pct"] == -2.21
 
 
+def test_parse_monthly_layout_used_since_mid_2026() -> None:
+    """Månedsrapporten: posisjonsdato på forsiden, akkumulert tabell før månedstabell."""
+    parsed = parse_unica(
+        """SAFRA 2026/2027
+             Posição até 01/10/2026
+São Paulo, 18 de dezembro de 2026 – No mês de setembro, as vendas de etanol
+Tabela 1. Safra 2026/2027: posição ACUMULADA entre 1º de abril de 2026 até 01 de outubro de 2026
+Cana-de-açúcar ¹      492.123   481.607   -2,14%    279.350   267.845   -4,12%
+Açúcar ¹               33.629    28.988  -13,80%     21.740    18.616  -14,37%
+Etanol total ²         23.067    24.880    7,86%      9.085     9.236    1,65%
+            açúcar     52,70%    47,32%              59,52%    55,33%
+            etanol     47,30%    52,68%              40,48%    44,67%
+Tabela 2. Safra 2026/2027: posição MENSAL referente a setembro de 2026
+Cana-de-açúcar ¹       87.087    68.898  -20,89%     49.716    36.854  -25,87%
+Açúcar ¹                6.787     4.904  -27,74%      4.444     2.990  -32,73%
+            açúcar     52,42%    51,42%              59,75%    60,07%
+"""
+    )
+    assert parsed["position_date"] == "01/10/2026"
+    assert parsed["crush_yoy_pct"] == -2.14
+    assert parsed["sugar_production_kt"] == 28988.0
+    assert parsed["sugar_production_yoy_pct"] == -13.80
+    assert parsed["mix_sugar_pct"] == 47.32
+
+
 def test_parse_returns_empty_for_unrelated_text() -> None:
     parsed = parse_unica("nothing useful here")
     assert parsed == {}

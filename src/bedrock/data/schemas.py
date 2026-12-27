@@ -1292,8 +1292,9 @@ class ConabEstimateRow(BaseModel):
 # (sukker vs etanol) + produksjon, sammenlignet med samme periode forrige
 # safra (yoy_pct).
 #
-# Schema: én rad per report_date (publiseringsdato). Vi lagrer rå-tall +
-# prev-year-tall for å kunne reberegne YoY ved schema-endring senere.
+# Schema: én rad per report_date (datoen vi hentet rapporten). Datoen
+# tallene gjelder for er position_date. Vi lagrer rå-tall + prev-year-tall
+# for å kunne reberegne YoY ved schema-endring senere.
 
 TABLE_UNICA_REPORTS = "unica_reports"
 

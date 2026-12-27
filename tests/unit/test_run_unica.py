@@ -1,5 +1,5 @@
 # pyright: reportArgumentType=false
-"""Tester for `unica`-runner + smart-skip + UI-gruppe (session 112)."""
+"""Tester for `unica`-runner + ny/uendret rapport + UI-gruppe (session 112)."""
 
 from __future__ import annotations
 
@@ -65,7 +65,7 @@ def _spec() -> FetcherSpec:
     return FetcherSpec(
         module="bedrock.fetch.unica",
         cron="0 21 1,16 * *",
-        stale_hours=360,
+        stale_hours=744,
         table="unica_reports",
         ts_column="report_date",
     )
@@ -126,25 +126,20 @@ def test_runner_handles_empty_df(store: DataStore, configs_dir) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Smart-skip — halvmånedlig (13d threshold)
+# Samme rapport hentet på nytt vs. ny rapport
 # ---------------------------------------------------------------------------
 
 
-def test_runner_skips_when_db_has_recent_row(store: DataStore, configs_dir) -> None:
-    """DB har rad innen siste 13 dager → fetcher kalles ALDRI."""
+def _report(report_date: str, position_date: str | None, sugar_yoy: float | None) -> pd.DataFrame:
+    df = _sample_df(report_date)
+    df["position_date"] = position_date
+    df["sugar_production_yoy_pct"] = sugar_yoy
+    return df
+
+
+def _run(store: DataStore, configs_dir, fetched: pd.DataFrame):
     defaults, insts = configs_dir
-
-    today = datetime.now(timezone.utc).date()
-    recent = (today - timedelta(days=5)).isoformat()
-    store.append_unica_reports(_sample_df(date_str=recent))
-
-    fetcher_calls: list[int] = []
-
-    def _should_not_be_called(*args, **kwargs):
-        fetcher_calls.append(1)
-        return _sample_df()
-
-    with patch("bedrock.fetch.unica.fetch_unica", side_effect=_should_not_be_called):
+    with patch("bedrock.fetch.unica.fetch_unica", return_value=fetched) as fetch:
         result = run_fetcher_by_name(
             "unica",
             store,
@@ -153,37 +148,82 @@ def test_runner_skips_when_db_has_recent_row(store: DataStore, configs_dir) -> N
             instruments_dir=insts,
             defaults_dir=defaults,
         )
-
-    assert fetcher_calls == [], "fetcher må IKKE kalles innen smart-skip-vindu"
     assert result.ok_count == 1
+    return result, fetch
+
+
+def test_runner_stores_new_report_even_when_last_fetch_was_recent(
+    store: DataStore, configs_dir
+) -> None:
+    """Regresjon des 2026: hentet 16., ny rapport 18., hoppet over 19. og 21."""
+    today = datetime.now(timezone.utc).date()
+    recent = (today - timedelta(days=3)).isoformat()
+    store.append_unica_reports(_report(recent, "01/09/2026", -10.29))
+
+    result, fetch = _run(store, configs_dir, _report(today.isoformat(), "01/10/2026", -13.80))
+
+    fetch.assert_called_once()
+    assert result.total_rows == 1
+    stored = store.get_unica_reports()
+    assert stored["position_date"].tolist() == ["01/09/2026", "01/10/2026"]
+    assert stored["sugar_production_yoy_pct"].iloc[-1] == -13.80
+
+
+def test_runner_does_not_store_unchanged_report(store: DataStore, configs_dir) -> None:
+    """Samme rapport to uker senere → ingen ny rad, report_date står stille."""
+    store.append_unica_reports(_report("2026-11-01", "01/09/2026", -10.29))
+
+    result, _ = _run(store, configs_dir, _report("2026-11-16", "01/09/2026", -10.29))
+
+    assert result.total_rows == 0
+    assert store.latest_observation_ts("unica_reports", "report_date") == "2026-11-01"
+
+
+def test_runner_stores_revised_numbers(store: DataStore, configs_dir) -> None:
+    """Samme position_date med endrede tall → ny rad, gammel rad beholdes."""
+    store.append_unica_reports(_report("2026-11-01", "01/09/2026", -10.29))
+
+    result, _ = _run(store, configs_dir, _report("2026-11-16", "01/09/2026", -10.50))
+
+    assert result.total_rows == 1
+    assert store.get_unica_reports()["sugar_production_yoy_pct"].tolist() == [-10.29, -10.50]
+
+
+def test_runner_ignores_partial_parse_of_known_report(store: DataStore, configs_dir) -> None:
+    """Manglende felt i en kjent rapport er ikke en revisjon."""
+    store.append_unica_reports(_report("2026-11-01", "01/09/2026", -10.29))
+
+    result, _ = _run(store, configs_dir, _report("2026-11-16", "01/09/2026", None))
+
     assert result.total_rows == 0
 
 
-def test_runner_runs_when_db_has_old_row(store: DataStore, configs_dir) -> None:
-    """DB med rad eldre enn 13 dager → fetcher kalles."""
-    defaults, insts = configs_dir
-    store.append_unica_reports(_sample_df(date_str="2020-01-15"))
+def test_runner_does_not_let_older_report_become_latest(store: DataStore, configs_dir) -> None:
+    store.append_unica_reports(_report("2026-11-01", "01/09/2026", -10.29))
 
-    fetcher_calls: list[int] = []
+    result, _ = _run(store, configs_dir, _report("2026-11-16", "01/08/2026", -12.11))
 
-    def _fake(*args, **kwargs):
-        fetcher_calls.append(1)
-        today = datetime.now(timezone.utc).date()
-        return _sample_df(date_str=today.isoformat())
+    assert result.total_rows == 0
 
-    with patch("bedrock.fetch.unica.fetch_unica", side_effect=_fake):
-        result = run_fetcher_by_name(
-            "unica",
-            store,
-            _spec(),
-            from_date=date(2024, 1, 1),
-            instruments_dir=insts,
-            defaults_dir=defaults,
-        )
 
-    assert fetcher_calls == [1]
-    assert result.ok_count == 1
-    assert result.total_rows == 1
+def test_runner_skips_identical_report_without_position_date(store: DataStore, configs_dir) -> None:
+    store.append_unica_reports(_report("2026-11-01", "01/09/2026", -10.29))
+
+    result, _ = _run(store, configs_dir, _report("2026-11-16", None, -10.29))
+
+    assert result.total_rows == 0
+
+
+def test_unchanged_report_becomes_stale(store: DataStore, configs_dir) -> None:
+    """Ny henting av samme rapport skal ikke få fetcheren til å se fersk ut."""
+    from bedrock.config.fetch import check_staleness, load_fetch_config
+
+    spec = load_fetch_config(Path("config/fetch.yaml")).fetchers["unica"]
+    store.append_unica_reports(_report("2026-10-01", "01/08/2026", -12.11))
+    _run(store, configs_dir, _report("2026-11-16", "01/08/2026", -12.11))
+
+    status = check_staleness("unica", spec, store, now=datetime(2026, 11, 17, tzinfo=timezone.utc))
+    assert status.is_stale
 
 
 # ---------------------------------------------------------------------------
@@ -205,6 +245,6 @@ def test_fetch_yaml_has_unica_entry() -> None:
     assert "unica" in config.fetchers
     spec = config.fetchers["unica"]
     assert spec.cron == "0 21 1,16 * *"
-    assert spec.stale_hours == 360
+    assert spec.stale_hours == 744
     assert spec.table == "unica_reports"
     assert spec.ts_column == "report_date"

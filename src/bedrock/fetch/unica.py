@@ -219,7 +219,8 @@ def fetch_unica_report(
     """Hent + parse siste UNICA quinzena-rapport.
 
     Args:
-        report_date: lagres som ``report_date`` (default = i dag UTC).
+        report_date: hentedato, lagres som ``report_date`` (default = i dag UTC).
+            Datoen tallene gjelder for er ``position_date``.
         raw_pdf: pre-fetched PDF-bytes (for testing).
         pacing_sec: delay mellom index-scrape og PDF-download.
 
@@ -256,6 +257,78 @@ def fetch_unica_report(
             row[k] = v
 
     return pd.DataFrame([row], columns=list(UNICA_REPORTS_COLS))
+
+
+# ---------------------------------------------------------------------------
+# Ny rapport vs. samme rapport hentet på nytt
+# ---------------------------------------------------------------------------
+
+_TEXT_COLS = frozenset({"report_date", "position_date", "period", "crop_year"})
+_VALUE_COLS: tuple[str, ...] = tuple(c for c in UNICA_REPORTS_COLS if c not in _TEXT_COLS)
+
+
+def _same_values(new: dict[str, Any], old: dict[str, Any]) -> bool:
+    """True hvis ingen tall i ``new`` avviker fra ``old``.
+
+    Felter som mangler i ``new`` teller ikke som endring — en delvis
+    mislykket parsing skal ikke lagres som en revisjon.
+    """
+    for col in _VALUE_COLS:
+        if pd.isna(new[col]):
+            continue
+        if pd.isna(old[col]) or float(new[col]) != float(old[col]):
+            return False
+    return True
+
+
+def select_new_reports(fetched: pd.DataFrame, stored: pd.DataFrame) -> pd.DataFrame:
+    """Behold bare rapporter som faktisk er nye sammenlignet med ``stored``.
+
+    ``report_date`` er datoen vi hentet rapporten; ``position_date`` er
+    datoen tallene gjelder for, og er det som identifiserer rapporten.
+    UNICA lar samme PDF ligge ute i ukevis, så uten denne sjekken lagres
+    gamle tall på nytt med fersk ``report_date``.
+
+    En rad forkastes når:
+    - samme ``position_date`` allerede er lagret med samme tall, eller
+    - ``position_date`` er eldre enn nyeste lagrede, men ``report_date``
+      er nyere (ville gjort eldre tall til "siste rapport").
+
+    Endrede tall for samme ``position_date`` er en revisjon og beholdes.
+    Rader uten ``position_date`` sammenlignes med siste lagrede rad.
+    """
+    if fetched.empty or stored.empty:
+        return fetched
+
+    stored = stored.assign(
+        _report=pd.to_datetime(stored["report_date"]),
+        _position=pd.to_datetime(stored["position_date"], format="%d/%m/%Y", errors="coerce"),
+    ).sort_values("_report")
+    newest_report = stored["_report"].max()
+    newest_position = stored["_position"].max()
+
+    keep: list[bool] = []
+    for row in fetched.to_dict(orient="records"):
+        position = pd.to_datetime(row["position_date"], format="%d/%m/%Y", errors="coerce")
+        if pd.isna(position):
+            _log.warning("unica.position_date_missing report_date=%s", row["report_date"])
+            candidates = stored
+        else:
+            candidates = stored[stored["_position"] == position]
+
+        if not candidates.empty and _same_values(row, candidates.iloc[-1].to_dict()):
+            _log.info("unica.unchanged position_date=%s — not stored", row["position_date"])
+            keep.append(False)
+        elif position < newest_position and pd.Timestamp(row["report_date"]) > newest_report:
+            _log.warning(
+                "unica.older_than_stored position_date=%s newest=%s — not stored",
+                row["position_date"],
+                newest_position.date(),
+            )
+            keep.append(False)
+        else:
+            keep.append(True)
+    return fetched[keep].reset_index(drop=True)
 
 
 # ---------------------------------------------------------------------------
@@ -313,4 +386,5 @@ __all__ = [
     "fetch_unica_report",
     "find_latest_pdf_url",
     "parse_unica",
+    "select_new_reports",
 ]

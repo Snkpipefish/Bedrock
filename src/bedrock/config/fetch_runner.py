@@ -1194,48 +1194,26 @@ def run_unica(
     to_date: date,
     instruments: Iterable[InstrumentConfig],
 ) -> FetchRunResult:
-    """UNICA Brazil sugar/ethanol halvmånedlige rapporter (session 112).
+    """UNICA Brazil sugar/ethanol-rapporter (session 112).
 
-    Henter siste quinzenal-rapport via PDF (poppler-utils primær,
-    pypdf fallback gjenbrukt fra session 111). Idempotent på
-    report_date — hvis dagens dato allerede er lagret hopper vi over.
-    Smart-skip: UNICA publiserer 2× per måned (ca 1. og 16.); hvis
-    siste rad er innen 13 dager, hopp over.
+    Henter siste rapport via PDF (poppler-utils primær, pypdf fallback
+    gjenbrukt fra session 111). Sjekker UNICA ved hver kjøring og lagrer
+    kun når rapporten er ny eller har reviderte tall. Hentedatoen
+    (``report_date``) brukes bevisst ikke til å hoppe over: den sier
+    ikke om UNICA har publisert noe nytt siden sist.
     """
-    from datetime import timedelta
-
-    from bedrock.data.schemas import TABLE_UNICA_REPORTS
-    from bedrock.fetch.unica import fetch_unica
+    from bedrock.fetch.unica import fetch_unica, select_new_reports
 
     result = FetchRunResult(fetcher_name="unica")
-
-    today = datetime.now(timezone.utc).date()
-    skip_threshold = today - timedelta(days=13)
-    latest = None
-    try:
-        latest = store.latest_observation_ts(TABLE_UNICA_REPORTS, "report_date")
-    except Exception as exc:
-        _log.warning("unica.smart_skip_lookup_failed error=%s", exc)
-
-    if latest is not None:
-        try:
-            latest_date = datetime.strptime(str(latest)[:10], "%Y-%m-%d").date()
-            if latest_date >= skip_threshold:
-                _log.info(
-                    "unica.up_to_date latest=%s threshold=%s — skipping PDF",
-                    latest_date,
-                    skip_threshold,
-                )
-                result.items.append(ItemOutcome(item_id="unica", ok=True, rows_written=0))
-                return result
-        except ValueError:
-            _log.warning("unica.smart_skip_bad_date raw=%r", latest)
 
     def _do() -> int:
         df = fetch_unica()
         if df.empty:
             return 0
-        return store.append_unica_reports(df)
+        new = select_new_reports(df, store.get_unica_reports())
+        if new.empty:
+            return 0
+        return store.append_unica_reports(new)
 
     _safe_run([("unica", _do)], result)
     return result
