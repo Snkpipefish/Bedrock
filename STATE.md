@@ -2,11 +2,32 @@
 
 ## Session log (most recent first)
 
+### 2026-12-27 — boten startet på nytt: T1-rettingene er i drift
+
+**Hva:** Operatør godkjente omstarten («Start på nytt»). Boten kjører nå
+`3be6a4c`, med alle tre T1-rettingene.
+
+**Omstart 11:24:56** (stengt marked, ingen SCALP åpen): [KLAR] 11:25:01,
+fire posisjoner tatt over 11:25:21 med samme stopp, mål og horisont som
+25. des. Handelslogg og tapsteller byte-like før og etter, konto
+439 699,32 NOK, ingen WARNING/ERROR etter oppstart. Ingen `[T1-STOPP]`,
+som ventet: ingen av de fire er solgt ved T1. 940 bot-tester kjørt i
+mappa rett før, og koden der var lik den som ble gransket.
+
+**Oppvåkning er nå sett i drift:** fire ekte siden 25. des (25. des 20:03,
+26. des 11:24 og 16:43, 27. des 10:13). Watchdogen slo til i samme sekund
+som maskinen våknet, [KLAR] etter 13–14 s, avstemt etter 33 s. Før tok
+det ca. 17 min. 26. des 20:49 ble en stille forbindelse avbrutt etter
+326 s mens maskinen var våken, og boten var klar 6 s senere.
+
+**Neste:** hull 1 i innlegget under (trail-avstanden for resten etter T1).
+Så trinn 3. Åpent fra 21. des: restart av `bedrock-server` (sudo).
+
 ### 2026-12-25 (c) — stoppen etter T1 rettet: resten får den innen sekunder
 
 **Hva:** Operatør godkjente («Rett den først»). Hull 1 fra økten under er
-lukket. Rettingen er på main, men **boten som går nå (startet 11:11:23)
-har gammel kode**. Ved neste start gjelder alle tre T1-rettingene.
+lukket. Rettingen er på main, og boten fikk den ved omstarten 27. des
+(se over).
 
 **Commits:**
 - `e84862d` en test som var rød hver fredag kl. 19–24, fordi
@@ -201,8 +222,9 @@ avvik (se kjente hull 1). 120 hendelsesrekker for forbindelsen: 0 feil.
 samme bokføring av de åtte foreldreløse linjene som backfill-skriptet.
 
 **Ikke prøvd med ekte megler — følg med første gang:**
-- Oppvåkning: `[WATCHDOG] … avbryter forbindelsen` → `[KLAR]` innen ca.
-  30 s. Før: 17 min (24. des 09:18 → 09:35 og 21:12 → 21:29).
+- ~~Oppvåkning: `[WATCHDOG] … avbryter forbindelsen` → `[KLAR]` innen ca.
+  30 s.~~ Sett fire ganger 25.–27. des: 13–14 s. Før: 17 min (24. des
+  09:18 → 09:35 og 21:12 → 21:29).
 - Token-utløp ca. 11. jan 2027 kl. 10:53: `[AUTH] Tokens refreshet OK`
   eller `secrets.env har nyere tokens`, deretter `[AUTH] Konto …
   autentisert`.
@@ -1438,11 +1460,10 @@ Verifikasjon: pyright 0/0, ruff clean, **pytest 2929/2929 grønt** (5 min).
   90 % [−0,42, +0,75].
   Loggen stemmer med kontoen på øret fra 9. nov. Risiko per handel
   0,5 / 0,25 / 0,125 % (`36d9b30`).
-- **Bot (2026-12-25):** trinn 1 og 2 i tiltakslista er i drift. Boten
-  kjører `1e24f5c` (startet 11:11:23). De tre T1-rettingene `ead29ed`,
-  `a2caa9a` og `3be6a4c` ligger på main og tas i bruk ved neste start.
-  Skjermvarsel når boten ikke avstemmer
-  (`bedrock-bot-watch.timer`) eller blir liggende død (`OnFailure`),
+- **Bot (2026-12-27):** trinn 1 og 2 i tiltakslista og de tre
+  T1-rettingene (`ead29ed`, `a2caa9a`, `3be6a4c`) er i drift. Boten kjører
+  `3be6a4c` (startet 27. des 11:24:56). Skjermvarsel når boten ikke
+  avstemmer (`bedrock-bot-watch.timer`) eller blir liggende død (`OnFailure`),
   nattlig kopi av handelsloggen til `~/bedrock-backup`, feed-arkiv i
   `data/_meta/feed_archive/`. Neste token-utløp ca. 11. jan 2027 kl. 10:53
   er første ekte prøve av ny innlogging.
@@ -2029,8 +2050,6 @@ ferdig og 12.6-rebalansering er gjort.
 
 ### Session 2026-12-25 (c) — etter T1-rettingene
 
-- **Starte boten på nytt nå?** De tre T1-rettingene gjelder først da.
-  Utenom krypto er markedet stengt til søndag kveld 27. des. Anbefalt.
 - **Skal resten etter T1 holde trail-avstanden signalet ber om?** I dag
   krymper den for hver candle (hull 1 i innlegget). Rettingen er liten,
   men vinnere holdes lenger. Anbefalt som neste steg.
