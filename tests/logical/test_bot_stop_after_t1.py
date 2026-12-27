@@ -89,7 +89,7 @@ def test_rest_gets_its_stop_seconds_after_t1_when_the_broker_refused_it_during_t
     bot.wait()
 
     assert _has_only_the_bots_stop(bot)
-    assert bot.broker.stop == pytest.approx(bot.level(T1 + 5 * PIP - SWING_TRAIL * ATR))
+    assert bot.broker.stop == pytest.approx(bot.stop_behind(T1 + 5 * PIP, SWING_TRAIL * ATR))
     assert (bot.broker.sales, bot.broker.volume) == ([HALF], HALF)
 
 
@@ -128,7 +128,7 @@ def test_stop_follows_the_price_and_is_never_loosened(bot: Bot) -> None:
 
     for pips, best in [(20, 20), (40, 40), (25, 40)]:
         bot.candle(bot.level(T1 + pips * PIP))
-        assert bot.broker.stop == pytest.approx(bot.level(T1 + best * PIP - SWING_TRAIL * ATR))
+        assert bot.broker.stop == pytest.approx(bot.stop_behind(T1 + best * PIP, SWING_TRAIL * ATR))
         assert _has_only_the_bots_stop(bot)
 
 
@@ -521,28 +521,6 @@ def test_stop_and_target_are_left_alone_before_t1(
     assert "Ingenting er endret" in _messages(caplog, "[RECONCILE-AVVIK]")[0]
 
 
-def test_stop_moved_by_hand_before_t1_is_kept_when_the_trail_is_refused(
-    config: ReloadableConfig, tmp_path: Path
-) -> None:
-    """En SCALP som har stått lenge, trailes før T1 er tatt. Candlen har
-    snudd, så kursen er alt forbi det nye nivået, og megleren avviser det.
-    Forventet: stoppen du har flyttet for hånd blir stående. Boten skal ikke
-    sende den opprinnelige i stedet."""
-    bot = Bot(Broker("sell"), config, tmp_path)
-    state = bot.open("SCALP")
-    state.candles_since_entry = state.expiry_candles
-    by_hand = bot.level(ENTRY + 20 * PIP)
-    bot.broker.stop = by_hand
-    low = bot.level(ENTRY + 80 * PIP)
-
-    bot.candle(low, bid=low + 40 * PIP)
-    bot.wait()
-
-    assert state.trail_active
-    assert bot.broker.stop == pytest.approx(by_hand)
-    assert bot.broker.target == pytest.approx(bot.level(T1))
-
-
 def test_target_is_kept_when_a_scalp_is_trailed_before_t1(bot: Bot) -> None:
     """En SCALP som har stått lenge, trailes før T1 er tatt, og målet gjelder
     fortsatt. Forventet: avstemmingen lar både stopp og mål stå."""
@@ -584,61 +562,69 @@ def test_position_with_unknown_t1_is_left_alone(bot: Bot) -> None:
 
 
 # ─────────────────────────────────────────────────────────────
-# Boten tror ikke på en stopp megleren ikke kan ha
+# Kursen har snudd når candlen lukker (live-candles har close = low)
 # ─────────────────────────────────────────────────────────────
 
 
-def test_trail_level_the_price_has_already_passed_is_not_used(
-    config: ReloadableConfig, tmp_path: Path
-) -> None:
-    """Live-candles har close = low. I en candle som har snudd kraftig opp
-    igjen, havner trailen til et salg under kursen. Megleren kan ikke ha den.
-    Forventet: resten står med break-even og lukkes ikke på det nivået, heller
-    ikke når neste candle er lik."""
-    bot = Bot(Broker("sell"), config, tmp_path)
+@pytest.mark.parametrize("rebound", [8, 40], ids=["litt", "mer enn avstanden"])
+def test_rest_gets_the_whole_distance_when_the_price_has_turned(bot: Bot, rebound: int) -> None:
+    """9. november 2026 (OIL BRENT #17670201) fikk et salg stoppen 1,18 fra
+    kursen der signalet ba om 1,43, for boten regnet fra bunnen av candlen.
+    Forventet: et salg får akkurat signalets avstand fra kursen nå, og et kjøp
+    regnes fortsatt fra bunnen. Stoppen står aldri på feil side av kursen."""
     bot.open()
     low = bot.level(T1 + 5 * PIP)
-    trail = low + SWING_TRAIL * ATR
 
-    bot.candle(low, bid=trail + 5 * PIP)
+    bot.candle(low, bid=low + rebound * PIP)
     bot.wait()
-    assert bot.state.trail_level is None
-    bot.candle(low, bid=trail + 5 * PIP)
 
-    assert bot.broker.sales == [HALF]
-    assert trail < bot.broker.ask < bot.broker.stop
+    is_sell = bot.broker.direction == "sell"
+    stop = bot.broker.ask + SWING_TRAIL * ATR if is_sell else low - SWING_TRAIL * ATR
+    assert bot.broker.stop == pytest.approx(stop)
+    assert (bot.broker.sales, bot.broker.volume) == ([HALF], HALF)
     assert _has_only_the_bots_stop(bot)
-    assert bot.broker.stop == pytest.approx(ENTRY + PIP + 0.1 * ATR, abs=PIP)
 
 
-def test_trail_that_is_passed_later_still_counts(config: ReloadableConfig, tmp_path: Path) -> None:
-    """En trail som var gyldig da den ble satt, løsnes ikke av en candle der
-    det nye nivået er passert."""
+def test_scalp_that_has_turned_is_trailed_from_the_price_now(
+    config: ReloadableConfig, tmp_path: Path
+) -> None:
+    """En SCALP der tiden er ute, trailes før T1 er tatt. Forventet: megleren
+    tar imot stoppen med en gang, og målet står."""
+    bot = Bot(Broker("sell"), config, tmp_path)
+    state = bot.open("SCALP")
+    state.candles_since_entry = state.expiry_candles
+    low = bot.level(ENTRY + 80 * PIP)
+
+    bot.candle(low, bid=low + 30 * PIP)
+
+    assert bot.broker.stop == pytest.approx(bot.broker.ask + SWING_TRAIL * ATR * 2 / 3, abs=1e-5)
+    assert (bot.broker.target, bot.broker.trailing) == (pytest.approx(bot.level(T1)), True)
+
+
+def test_stop_is_not_loosened_when_the_price_turns(
+    config: ReloadableConfig, tmp_path: Path
+) -> None:
+    """Candlen setter ny bunn og snur kraftig. Forventet: trailen fra T1 blir
+    stående."""
     bot = Bot(Broker("sell"), config, tmp_path)
     take_t1(bot)
     trail = bot.state.trail_level
     assert trail is not None
 
     low = bot.level(T1 + 30 * PIP)
-    bot.candle(low, bid=low + SWING_TRAIL * ATR + 5 * PIP)
+    bot.candle(low, bid=low + 25 * PIP)
 
     assert bot.state.trail_level == pytest.approx(trail)
-    assert bot.broker.stop == pytest.approx(trail)
     assert bot.broker.trailing
 
 
-def test_first_trail_without_any_stop_is_never_sent_as_no_stop(
-    config: ReloadableConfig, tmp_path: Path
-) -> None:
-    """Finnes det verken stopp eller en trail megleren kan ha, sendes ingen
-    endring. Uten stopp i endringen ville megleren fjernet den."""
-    bot = Bot(Broker("sell"), config, tmp_path)
-    state = bot.open()
-    state.t1_price_reached = state.trail_active = True
-    state.stop_price = 0.0
-    low = bot.level(T1 + 5 * PIP)
-    bot.quote(low + 2 * SWING_TRAIL * ATR)
+def test_trail_is_measured_from_the_candle_when_the_quote_is_unknown(bot: Bot) -> None:
+    bot.open()
+    bot.quote(bot.level(T1 + 5 * PIP))
+    bot.receive()
+    bot.client.last_bid.clear()
+    bot.client.last_ask.clear()
 
-    bot.exit._update_trail(state, low, SID, SWING_TRAIL)
+    bot.exit._update_trail(bot.state, bot.level(T1 + 5 * PIP), SID, SWING_TRAIL)
 
-    assert bot.broker.amends == []
+    assert bot.broker.stop == pytest.approx(bot.level(T1 + 5 * PIP - SWING_TRAIL * ATR))

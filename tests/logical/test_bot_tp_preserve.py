@@ -497,7 +497,7 @@ def test_t1_hit_leaves_rest_without_broker_tp(
     assert at_broker.volume == 1000
     assert at_broker.take_profit == 0.0
     assert at_broker.trailing is True
-    assert at_broker.stop_loss == 1.0826  # trail (1.0851 − 2.5 × ATR) er strammere enn BE
+    assert at_broker.stop_loss == 1.0825  # trail (bid 1.0850 − 2.5 × ATR) er strammere enn BE
 
 
 def test_t1_reached_on_friday_evening_candle_ends_without_broker_tp(
@@ -536,8 +536,8 @@ def test_t1_reached_on_friday_evening_candle_ends_without_broker_tp(
     assert at_broker.volume == 1000
     assert at_broker.take_profit == 0.0
     assert at_broker.trailing is True
-    # Trail 1.0799 + 2.5 × 0.0010 er strammere enn helge-SL 1.0799 + 1.5 × 0.0100.
-    assert at_broker.stop_loss == 1.0824
+    # Trail (ask 1.0801 + 2.5 × 0.0010) er strammere enn helge-SL 1.0799 + 1.5 × 0.0100.
+    assert at_broker.stop_loss == 1.0826
 
 
 @dataclass(frozen=True)

@@ -255,6 +255,13 @@ class Bot:
         """Nivået `price` for et kjøp, speilet rundt entry for et salg."""
         return price if self.broker.direction == "buy" else 2 * ENTRY - price
 
+    def stop_behind(self, price: float, distance: float) -> float:
+        """Stoppen som står `distance` bak kursen posisjonen lukkes på når bid
+        er på nivået `price`. For et salg er den kursen ask."""
+        if self.broker.direction == "buy":
+            return price - distance
+        return self.level(price) + PIP + distance
+
     def open(self, horizon: str = "SWING") -> TradeState:
         """Ordren fylles: stopp og mål festes, og linja i loggen skrives."""
         direction = self.broker.direction

@@ -644,19 +644,18 @@ class ExitEngine:
         trail_dist = mult * atr
         pd = self._client.symbol_price_digits.get(symbol_id, 5)
 
+        # Megleren holder den avstanden stoppen har til kursen når den kommer
+        # fram, og for et salg er det ask. Live-candles har close = low. Regnet
+        # fra den fikk et salg som hadde snudd, for kort avstand (OIL BRENT
+        # 9. nov 2026: 1,18 der signalet ba om 1,43).
+        price = self._exit_quote(state) or close
         if state.direction == "buy":
-            new_trail = round(close - trail_dist, pd)
+            new_trail = round(min(close, price) - trail_dist, pd)
             improved = state.trail_level is None or new_trail > state.trail_level
         else:
-            new_trail = round(close + trail_dist, pd)
+            new_trail = round(max(close, price) + trail_dist, pd)
             improved = state.trail_level is None or new_trail < state.trail_level
-        # Live-candles har close = low. I en candle som har snudd, kan trailen
-        # til et salg da havne under kursen. Megleren avviser den, og boten
-        # skal ikke tro på en stopp som ikke finnes: den forrige gjelder. Bare
-        # for resten etter T1. Ellers kan stoppen være flyttet for hånd, og å
-        # sende den forrige ville overskrevet den.
-        passed = _is_rest_after_t1(state) and self._price_has_passed(state, new_trail)
-        if improved and not passed:
+        if improved:
             state.trail_level = new_trail
 
         # M10: Advar hvis trail betydelig overskriver reconciled-SL
@@ -680,10 +679,7 @@ class ExitEngine:
         # Trail skal aldri gjøre SL LØSERE enn state.stop_price (som kan
         # være satt strammere av f.eks. weekend-tighten i P2.5 eller
         # break-even i P3). `_bot_stop` velger den tightere av de to.
-        effective_sl = _bot_stop(state)
-        if not effective_sl:
-            return  # en amend uten stopp ville fjernet den hos megler
-        effective_sl = self._round_price(state.symbol_id, effective_sl)
+        effective_sl = self._round_price(state.symbol_id, _bot_stop(state))
         # Hver trail-amend (re)aktiverer server-side trailing fra ny
         # SL-distanse. Når bot/PC går av etter dette, fortsetter cTrader
         # å ratchet'e SL videre uten bot-tilstedeværelse.

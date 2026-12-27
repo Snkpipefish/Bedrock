@@ -652,7 +652,7 @@ def test_t1_hit_break_even_and_trail_send_no_tp(
     amends = _amends(client)
     assert len(amends) == 2  # BE, deretter trail
     assert amends[0]["stop_loss"] == 1.0797  # entry − (spread 0.0002 + 0.10 × ATR)
-    assert amends[1]["stop_loss"] == 1.0826  # 1.0851 − 2.5 × 0.0010
+    assert amends[1]["stop_loss"] == 1.0825  # bid 1.0850 − 2.5 × 0.0010
     assert all(a["trailing_stop_loss"] is True for a in amends)
     assert all(a.get("take_profit") is None for a in amends)
 
