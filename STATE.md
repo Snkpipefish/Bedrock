@@ -2,6 +2,83 @@
 
 ## Session log (most recent first)
 
+### 2026-12-27 (e) — vakten selger ikke lenger et kjøp på en gammel bunn
+
+**Hva:** Operatør godkjente («Rett hullet»). Hull 5 fra innlegget
+2026-12-27 (c) er lukket i `2cfe21c`. Rettingen er på main, men boten får
+den først ved neste omstart, og det krever et nytt ja.
+
+**Feilen:** live-candles har close = low, og megleren trailer stoppen opp
+etter kursen. Svingte en candle mer enn trail-avstanden, sto stoppen over
+bunnen. Reservevakten (P0) trodde da at stoppen var passert, og solgte
+kjøpet som `[SL-BREACH]` mens kursen lå godt over den. Salg er ikke rammet.
+
+**Regelen nå:** boten husker stoppen fra da candlen begynte
+(`candle_start_stop`, første gang når ordren fylles). Er botens egen
+trail strammere enn meglerens stopp, er det den som huskes.
+- Candlen er forbi den: kursen har vært på stoppen. Boten lukker som før.
+- Candlen er bare forbi en stopp som er strammet siden: kursen nå brukes i
+  stedet for bunnen, og det gjelder alle exit-reglene i den runden
+  (`_effective_close`). Loggen sier `[SL-VAKT] … Regner fra kursen nå`.
+- Krisevakten (P1, geo-spike) gjelder bare posisjoner uten stopp. Med stopp
+  har den ikke slått til siden 12. juni, for P0 kom alltid først. Uten
+  denne endringen ville den solgt på den samme bunnen.
+
+**Hvorfor ikke bare kreve at kursen nå er forbi stoppen**, som foreslått i
+(c): da ble reserven svakere. Manglet megleren stoppen, lukket boten et
+kjøp 5 candler etter berøring i snitt, og 17 av 265 aldri.
+
+**Målt, dagens kode → rettet:**
+
+| | før | nå |
+|---|---|---|
+| SWING-kjøp solgt for tidlig, ekte minuttkurser | 2 av 151 | 0 |
+| SCALP-rester (EMA9 som i `bot.yaml`) | 9 av 151 | 0 |
+| SCALP der tiden er ute | 20 av 151 | 0 |
+| Megleren mangler stoppen (5, 10 og 20 pips unna): kjøp lukket | 403 av 404 | 403 av 404 |
+| Candler fra berøring til lukking | 1,0 | 1,0 |
+| For tidlige salg i tilfeldige løp | 885 i 14 300 | 0 i 42 400 |
+
+**Ærlig om gevinsten:** ingen målbar. De 31 kjøpene som endret seg, fikk
+−1,5 ± 3,4 pips i snitt. Rettingen gjør at boten følger signalet, ikke at
+den tjener mer. Vakten er ikke sett selge slik i drift siden 9. nov.
+
+**Kontrollert:** 1097 bot-tester grønne (50 nye), ruff og pyright rene. 36
+av 37 nye plantede feil avsløres; den siste er oppførsel fra før. Alle 116
+eldre avsløres fortsatt. Tørrkjørt på de fire ekte posisjonene: tas over
+likt, loggen urørt.
+
+**Gransket** i to runder av uavhengige granskere. Første runde fant 14 ting og
+andre runde 8. Alle stemte, og ingen var farlige. Første runde førte til at
+vakten ble skrevet om: én kurs for hele runden, og stoppen huskes alt fra
+fyllet. Andre runde fant at en rest etter T1 kunne bli stående når megleren
+først avviste trailen (rettet), og at en test ikke prøvde det den sa
+(rettet). GIVE-BACK venter til trinn 3, se punkt 1 under.
+
+**Står igjen til trinn 3 (candle-close fra siste bid):**
+1. Er stoppen ikke hevet i candlen, dømmer EMA9, 8-CANDLE og GIVE-BACK
+   fortsatt etter bunnen. SCALP-kjøp selges da ofte mens kursen står over
+   snittet eller over 50 % av veien til målet. GIVE-BACK kan selge et kjøp
+   som var nær målet, falt og kom tilbake i samme candle.
+2. Mangler megleren stoppen for et salg, merker boten det sent: 13–24
+   candler etter i snitt, og for 45 av 439 aldri. Likt før og nå.
+3. Kommer første kurs i et kvarter svært sent, kan stoppen boten husker
+   være nyere enn bunnen. Sett bare i simulator.
+4. I den første candlen etter at boten tok over en posisjon, som etter en
+   omstart, avgjør kursen nå. Mangler megleren stoppen akkurat da, og kursen
+   har snudd, blir posisjonen stående til neste gang kursen er på stoppen.
+5. En enklere regel å vurdere da: la hver kursmelding avgjøre om stoppen er
+   nådd. En gransker prøvde den i en kopi, og den virket også for salg.
+
+**Fra omstarten kl. 17:53:** avstemmingen hvert 15. minutt går som den
+skal. Den første kom 18:08:38, med fire posisjoner.
+
+**Se etter** (når boten har fått rettingen): `[SL-VAKT]` i loggen. Ellers
+som i (d).
+
+**Neste:** omstart av boten (krever ja), så trinn 3. Åpent fra 21. des:
+restart av `bedrock-server` (sudo).
+
 ### 2026-12-27 (d) — boten startet på nytt: trail-rettingene er i drift
 
 **Hva:** Operatør godkjente omstarten («Start på nytt»). Boten kjører nå
@@ -36,8 +113,8 @@ også i mappa boten kjører fra, så HEAD bør sjekkes i samme kommando som
 omstarten.
 
 **Neste:** hull 5 i innlegget under (et trailet kjøp kan selges for
-tidlig), så trinn 3. Åpent fra 21. des: restart av `bedrock-server`
-(sudo).
+tidlig; rettet, se (e)), så trinn 3. Åpent fra 21. des: restart av
+`bedrock-server` (sudo).
 
 ### 2026-12-27 (c) — trail-avstanden etter T1 rettet: resten følger signalet
 
@@ -137,9 +214,10 @@ funnene, også mot koden på main: ingen må rettes før omstart.
    stopp strammet for hånd før T1 løsnes når T1 tas, som før.
 4. ATR regnet på live-candles er ca. 1,2 ganger den fra historikken, så
    avstanden kan bli litt kortere etter en innlogging. Hører til trinn 3.
-5. Er en candle bredere enn trail-avstanden, kan et trailet kjøp selges
+5. ~~Er en candle bredere enn trail-avstanden, kan et trailet kjøp selges
    som `[SL-BREACH]` mens kursen står godt over stoppen, for live-candles
-   har close = low. Mest utsatt er resten etter T1 og SCALP der tiden er
+   har close = low.~~ — rettet i (e), med en annen regel enn forslaget
+   under. Mest utsatt er resten etter T1 og SCALP der tiden er
    ute. Ikke sett siden 9. nov, og sjeldnere enn før: på ekte
    minuttkurser 2 av 56 SWING-kjøp (16 før) og 17 av 138 SCALP-kjøp (42
    før). Trinn 3 retter det. Raskere: la vakten (P0) også kreve
@@ -1658,7 +1736,9 @@ Verifikasjon: pyright 0/0, ruff clean, **pytest 2929/2929 grønt** (5 min).
 - **Bot (2026-12-27):** trinn 1 og 2 i tiltakslista, de tre
   T1-rettingene (`ead29ed`, `a2caa9a`, `3be6a4c`) og de tre
   trail-rettingene (`ee1768e`, `8a3ecf7`, `6ad030c`) er i drift. Boten
-  kjører `5a485db` (startet 27. des 17:53:32). Skjermvarsel når boten ikke
+  kjører `5a485db` (startet 27. des 17:53:32). **Ikke i drift før neste
+  omstart:** `2cfe21c`, vakten som ikke lenger selger et kjøp på en gammel
+  bunn. Skjermvarsel når boten ikke
   avstemmer (`bedrock-bot-watch.timer`) eller blir liggende død (`OnFailure`),
   nattlig kopi av handelsloggen til `~/bedrock-backup`, feed-arkiv i
   `data/_meta/feed_archive/`. Neste token-utløp ca. 11. jan 2027 kl. 10:53
@@ -2246,11 +2326,10 @@ ferdig og 12.6-rebalansering er gjort.
 
 ## Open questions to user
 
-### Session 2026-12-27 (d) — etter omstarten
+### Session 2026-12-27 (e) — vakten mot gammel bunn
 
-- **Rette hull 5 i innlegget 2026-12-27 (c) før trinn 3?** Et trailet kjøp
-  kan selges for tidlig når én candle svinger mer enn trail-avstanden.
-  Rettingen er liten, men krever en ny omstart. Trinn 3 retter det også.
+- **Starte boten på nytt med `2cfe21c`?** Rettingen virker først da. Best i
+  stengt marked, eller minst to minutter etter et kvarter, uten åpen SCALP.
 
 ### Session 2026-12-22 — trinn 1
 
