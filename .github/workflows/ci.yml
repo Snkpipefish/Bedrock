@@ -26,9 +26,9 @@ jobs:
           # setup-uv feiler hardt ved cache-søk på default **/uv.lock.
           cache-dependency-glob: "pyproject.toml"
 
-      - name: Set up Python 3.10
-        # Match lokal utvikler-versjon (Ubuntu 22.04 default). Se ADR-003.
-        run: uv python install 3.10
+      - name: Set up Python 3.12
+        # Samme versjon som .venv på maskinen boten kjører på. Se ADR-016.
+        run: uv python install 3.12
 
       - name: Install dependencies
         run: uv sync --all-extras

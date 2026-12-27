@@ -1,7 +1,7 @@
 # ADR-004: Python 3.10 som minimum-versjon (ikke 3.12)
 
 Dato: 2026-04-25
-Status: accepted
+Status: accepted (CI-versjonen er erstattet av ADR-016)
 Fase: 9 (oppdaget mid-runde-1, lukker session 50)
 
 ## Kontekst
