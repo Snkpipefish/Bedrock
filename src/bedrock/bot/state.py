@@ -94,6 +94,11 @@ class TradeState:
     peak_progress: float = 0.0  # høyeste urealisert fremgang mot T1 (0–1+)
     trail_level: float | None = None  # nåværende trailing stop-nivå
     trail_active: bool = False  # trailing aktivert (etter T1 eller P5a)
+    # Stoppen (den strammeste av `stop_price` og `trail_level`) da 15m-candlen
+    # begynte, eller da ordren ble fylt. 0 = ukjent: første candle etter at boten
+    # tok over posisjonen. Er stoppen strammet siden, kan bunnen av candlen være
+    # eldre enn den (`ExitEngine._effective_close`).
+    candle_start_stop: float = 0.0
     # Posisjoner boten trailer: megleren har sagt at den har stoppen (og målet)
     # boten ga den. Da sendes ikke den samme stoppen på nytt.
     stop_confirmed: bool = False

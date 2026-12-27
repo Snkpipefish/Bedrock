@@ -18,7 +18,7 @@ Ansvaret:
 - Evaluere `active_states`-liste (exit-logikken fyres via callback)
 
 Scope NOT i denne session:
-- `_manage_open_positions` (P1-P5 exit) — session 45
+- `_manage_open_positions` (P0-P5 exit) — session 45
 - Execution-event-handlere (`_on_execution`, `_on_reconcile`,
   `_on_order_error`) — session 45 wirer disse til ExitEngine
 

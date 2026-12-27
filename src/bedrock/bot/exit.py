@@ -1,4 +1,4 @@
-"""Exit-lag: P1-P5 posisjons-styring + cTrader execution/reconcile/order-error.
+"""Exit-lag: P0-P5 posisjons-styring + cTrader execution/reconcile/order-error.
 
 Portert fra `~/scalp_edge/trading_bot.py` session 45 per migrasjons-
 plan (`docs/migration/bot_refactor.md § 3.4 + 8 punkt 5`).
@@ -6,7 +6,7 @@ plan (`docs/migration/bot_refactor.md § 3.4 + 8 punkt 5`).
 Ansvaret:
 - `manage_open_positions(symbol_id, candle)` — kalles fra EntryEngine
   ved hver lukket 15m-candle. Itererer IN_TRADE-states for symbolet og
-  kjører P1-P5 exit-prioritet.
+  kjører P0-P5 exit-prioritet.
 - cTrader-event-handlere som wires til `CtraderClient.callbacks`:
   - `on_execution(event)`: fill/partial-fill → flipp state til IN_TRADE
     + amend SL/TP for MARKET. Close-details → faktisk PnL fra cTrader.
@@ -32,8 +32,10 @@ Wire-up (session 46 `bot/__main__.py`):
     client.callbacks.on_reconcile = exit_engine.on_reconcile
     client.callbacks.on_order_error = exit_engine.on_order_error
 
-Exit-prioritet (P1 → P5):
-  P1  Geo-spike: move_against > geo_mult × ATR → STENG
+Exit-prioritet (P0 → P5). Reglene dømmer etter candlens close, eller etter
+kursen nå når candlen kan være eldre enn stoppen (`_effective_close`):
+  P0  Software-SL: close er forbi stop_price → STENG
+  P1  Geo-spike (kun uten SL): move_against > geo_mult × ATR → STENG
   P2  Kill-switch: state.kill_switch satt → STENG
   P2.5 Weekend: fredag ≥20 CET → SCALP-lukk + SWING SL-stram
        (MAKRO unntatt — skal tåle helge-volatilitet)
@@ -192,16 +194,16 @@ class ExitEngine:
         self._divergence_logged: set[tuple[int, str, float]] = set()
 
     # ─────────────────────────────────────────────────────────
-    # P1-P5: manage_open_positions (kalles fra EntryEngine pr candle)
+    # P0-P5: manage_open_positions (kalles fra EntryEngine pr candle)
     # ─────────────────────────────────────────────────────────
 
     def manage_open_positions(self, symbol_id: int, candle: Candle) -> None:
-        """Iterer IN_TRADE-states for symbolet og kjør P1-P5 exit-prioritet.
+        """Iterer IN_TRADE-states for symbolet og kjør P0-P5 exit-prioritet.
 
-        Portert fra `trading_bot.py:_manage_open_positions` (2304-2510).
-        Null logikk-endring utover at indikatorer leses fra `self._entry`
-        og `CtraderClient.send_new_order`/`amend_sl_tp`/`close_position`
-        brukes som transport.
+        Portert fra `trading_bot.py:_manage_open_positions` (2304-2510), og
+        endret siden. Indikatorer leses fra `self._entry`, og
+        `CtraderClient.send_new_order`/`amend_sl_tp`/`close_position` brukes
+        som transport.
         """
         remove: list[TradeState] = []
         states_for_sid = [
@@ -214,7 +216,7 @@ class ExitEngine:
                 continue
 
             state.candles_since_entry += 1
-            close = candle.close
+            close = self._effective_close(state, candle.close)
             horizon = (state.horizon or "SCALP").upper()
             is_makro = horizon == "MAKRO"
             # SWING+MAKRO holdes uten tids-tak og uten kortsiktig EMA9-exit;
@@ -238,45 +240,33 @@ class ExitEngine:
             # ── P0: Software-SL-breach-vakt ──────────────────
             # Sikkerhetsnett hvis server-side SL mangler eller amend ble
             # avvist (TRADING_BAD_STOPS, INVALID_REQUEST). Bot stenger
-            # selv hvis pris allerede har gått forbi state.stop_price.
-            # Dette forutsetter at state.stop_price er satt — for fersk-
-            # åpnede MARKET-trades med pending amend kan stop_price være 0
-            # i et kort vindu; da faller vi gjennom til P1.
-            if state.stop_price and state.stop_price > 0:
-                sl_breached = (is_sell and close >= state.stop_price) or (
-                    not is_sell and close <= state.stop_price
+            # selv hvis pris allerede har gått forbi state.stop_price. Uten
+            # stopp (tatt over uten stopp hos megler og i loggen) gjelder P1.
+            if _has_reached(state.direction, close, state.stop_price):
+                log.warning(
+                    "[SL-BREACH] %s — close %.5f forbi SL %.5f (%s). STENGER software-side.",
+                    state.signal_id,
+                    close,
+                    state.stop_price,
+                    "sell" if is_sell else "buy",
                 )
-                if sl_breached:
-                    log.warning(
-                        "[SL-BREACH] %s — close %.5f forbi SL %.5f (%s). STENGER software-side.",
-                        state.signal_id,
-                        close,
-                        state.stop_price,
-                        "sell" if is_sell else "buy",
-                    )
-                    if self._close_all(state, close, "SL-BREACH"):
-                        remove.append(state)
-                    continue
+                if self._close_all(state, close, "SL-BREACH"):
+                    remove.append(state)
+                continue
 
             # ── P1: Geo-spike ────────────────────────────────
-            # Backstop-kalibrering (session 2026-06-12): terskelen er i
-            # INTRADAG-ATR (15m/1H) mens setup-SL er satt i dags-ATR —
-            # 2×1H-ATR ≈ 0.4×dATR, så vakten fyrte FØR planlagt SL og
-            # forhåndsstoppet geometrien med tap hver gang (live-data:
-            # 44 GEO-SPIKE-exits, 0% win, -94.7R sum). Server-side SL
-            # finnes (P0 fanger breach), så vakten gir kun verdi
-            # BORTENFOR planlagt SL: terskel = max(geo_mult×ATR,
-            # 1.1×SL-avstand). For posisjoner uten SL (stop_price=0)
-            # gjelder rå geo-terskel som katastrofe-vern som før.
-            if atr:
+            # Katastrofe-vern for posisjoner uten SL (stop_price=0). Med SL
+            # er det P0 som lukker. Terskelen er i INTRADAG-ATR (15m/1H)
+            # mens setup-SL er satt i dags-ATR — 2×1H-ATR ≈ 0.4×dATR, så med
+            # SL fyrte vakten FØR planlagt SL og forhåndsstoppet geometrien
+            # med tap hver gang (session 2026-06-12, live-data: 44
+            # GEO-SPIKE-exits, 0% win, -94.7R sum).
+            if atr and not state.stop_price:
                 move_against = close - state.entry_price if is_sell else state.entry_price - close
                 geo_threshold = geo_mult * atr
-                if state.stop_price and state.stop_price > 0:
-                    sl_distance = abs(state.entry_price - state.stop_price)
-                    geo_threshold = max(geo_threshold, 1.1 * sl_distance)
                 if move_against > geo_threshold:
                     log.warning(
-                        "[GEO-SPIKE] %s — %.5f > terskel %.5f (%.2f×ATR, SL-backstop). STENGER.",
+                        "[GEO-SPIKE] %s — %.5f > terskel %.5f (%.2f×ATR, uten SL). STENGER.",
                         state.signal_id,
                         move_against,
                         geo_threshold,
@@ -301,7 +291,7 @@ class ExitEngine:
                     remove.append(state)
                 continue
             # MAKRO ekskludert: skal tåle volatilitet over flere helger;
-            # geo-spike-gaten håndterer ekte krise-gap mandag morgen.
+            # stoppen hos megler håndterer ekte krise-gap mandag morgen.
             # SWING-SL er 1×ATR(D1) fra generator; weekend-stramming må
             # måles i samme enhet. 1.5×ATR(1H) ≈ 0.3×ATR(D1) ga scalp-stops
             # på SWING hver fredag kveld (2026-09-04: EURUSD strammet 6×
@@ -530,6 +520,10 @@ class ExitEngine:
                     remove.append(state)
                 continue
 
+        # Neste candle begynner nå. Egen løkke: runden over hopper ut med `continue`.
+        for state in states_for_sid:
+            state.candle_start_stop = _bot_stop(state)
+
         for s in remove:
             if s in self._active_states:
                 self._active_states.remove(s)
@@ -560,8 +554,8 @@ class ExitEngine:
 
         - Etter T1 skal resten gå med BE + trail uten TP, og uten kjent T1
           (MAKRO, reconcile uten TP) finnes det ingen TP å beholde.
-        - `close` er candlen som behandles nå. Har den nådd T1 (samme
-          sammenligning som P3), tar P3 T1 i samme runde. Helge-
+        - `close` er kursen runden dømmer etter (`_effective_close`). Har den
+          nådd T1 (samme sammenligning som P3), tar P3 T1 i samme runde. Helge-
           strammingen (P2.5) kjører før P3 og ser ennå ikke flagget.
         - Ligger TP på eller bak siste kurs (kjøp: bid, salg: ask), kan
           megleren ikke ha den. Enten avviser den hele amenden, og da blir
@@ -748,10 +742,36 @@ class ExitEngine:
     def _price_has_passed(self, state: TradeState, stop: float) -> bool:
         """Har kursen nådd eller passert stoppen? Da kan megleren ikke ta imot
         den. Ukjent kurs regnes som nei."""
+        return _has_reached(state.direction, self._exit_quote(state), stop)
+
+    def _effective_close(self, state: TradeState, close: float) -> float:
+        """Kursen runden dømmer etter: candlens close, eller kursen nå når
+        candlen kan være eldre enn stoppen.
+
+        Live-candles har close = low, og megleren trailer stoppen opp etter
+        kursen. Er stoppen hevet siden candlen begynte, kan den stå over bunnen
+        uten at kursen har vært på den. Et kjøp ble da solgt mens kursen lå
+        godt over stoppen. Var candlen forbi stoppen som gjaldt da den begynte,
+        har kursen vært på den, og da gjelder candlen. Det gjør den også når
+        kursen nå er ukjent.
+        """
+        stop = state.stop_price
+        if not _has_reached(state.direction, close, stop):
+            return close
+        if _has_reached(state.direction, close, state.candle_start_stop):
+            return close
         price = self._exit_quote(state)
-        if price <= 0 or stop <= 0:
-            return False
-        return price >= stop if state.direction == "sell" else price <= stop
+        if price <= 0:
+            return close
+        log.info(
+            "[SL-VAKT] %s — candlen var innom %.5f, forbi stoppen %.5f, men det kan ha vært før "
+            "stoppen ble strammet eller før boten tok over. Regner fra kursen nå, %.5f.",
+            state.signal_id,
+            close,
+            stop,
+            price,
+        )
+        return price
 
     def _set_break_even(self, state: TradeState, symbol_id: int) -> None:
         """Flytt SL til break-even + ATR-buffer (post-T1).
@@ -1937,6 +1957,10 @@ class ExitEngine:
                 tp if tp else 0,
                 pd,
             )
+
+        # Ordren går ut på første kurs i en ny candle, så bunnen er ikke eldre
+        # enn stoppen.
+        state.candle_start_stop = state.stop_price
 
         # Trade-log-åpning eies av EntryEngine (hot-path)
         self._entry._log_trade_opened(state)
@@ -3391,6 +3415,13 @@ def _tighter_stop(direction: str, a: float, b: float) -> float:
     if not a or not b:
         return a or b
     return max(a, b) if direction == "buy" else min(a, b)
+
+
+def _has_reached(direction: str, price: float, stop: float) -> bool:
+    """Har `price` nådd eller passert stoppen? Nei når en av dem er ukjent (0)."""
+    if price <= 0 or stop <= 0:
+        return False
+    return price >= stop if direction == "sell" else price <= stop
 
 
 def _says_trailing(pos: Any) -> bool:

@@ -1,7 +1,7 @@
-"""Tester for bot.exit — P1-P5 exit-prioritet + cTrader-event-handlere.
+"""Tester for bot.exit — P0-P5 exit-prioritet + cTrader-event-handlere.
 
 Dekker:
-- P1 geo-spike: close > entry_price + geo_mult × ATR → STENG
+- P1 geo-spike (kun uten SL): close > entry_price + geo_mult × ATR → STENG
 - P2 kill-switch → STENG
 - P2.5 weekend-gate (fredag ≥20 CET lukker SCALP; 19 strammer SL)
 - P3 T1-hit → partial close + BE + trail-aktiv
@@ -169,7 +169,7 @@ def test_p1_geo_spike_closes_buy(
     )
     entry.atr14[1] = [0.0050] * 20  # ATR = 0.0050
     # Ikke SWING → unngå 1H-branch
-    state = _in_trade_state(horizon="SCALP")
+    state = _in_trade_state(horizon="SCALP", stop_price=0.0)
     active_states.append(state)
     # Move against buy: entry=1.08, close=1.07 → 0.01 > 2.0 × 0.0050 = 0.01? akkurat.
     # Bruk close=1.069 → 0.011 > 0.010
@@ -191,7 +191,7 @@ def test_p1_geo_spike_respects_planned_sl_distance(
     mot-bevegelsen er forbi geo_mult×intradag-ATR men fortsatt godt
     innenfor planlagt SL-avstand. Setup-SL er i dags-ATR; 2×15m/1H-ATR
     er typisk mye trangere — vakten forhåndsstoppet geometrien (44
-    live-exits, 0% win). Terskel = max(geo_mult×ATR, 1.1×SL-avstand)."""
+    live-exits, 0% win). Med SL er det P0 som lukker."""
     client = _make_client_stub(symbol_map={"EURUSD": 1}, last_bid={1: 1.075}, last_ask={1: 1.075})
     entry, ex = _make_engines(
         client=client,
@@ -228,10 +228,11 @@ def test_p1_geo_spike_does_not_trigger_in_favor(
         active_states=active_states,
         tmp_path=tmp_path,
     )
-    entry.atr14[1] = [0.0050] * 20
-    state = _in_trade_state(horizon="SCALP")
+    entry.atr14[1] = [0.0005] * 20
+    state = _in_trade_state(horizon="SCALP", stop_price=0.0)
     active_states.append(state)
-    # Close 1.082 er i favør for buy (entry=1.08) men UNDER T1=1.0850 → ingen exit
+    # Close 1.082 er i favør for buy (entry=1.08) med fire ganger ATR, men UNDER
+    # T1=1.0850 → ingen exit
     candle = Candle(
         open=1.08, high=1.083, low=1.08, close=1.082, volume=0, timestamp=datetime.now(timezone.utc)
     )
@@ -2273,7 +2274,8 @@ def test_p0_sl_breach_closes_buy_when_close_below_stop(
 ) -> None:
     """Software-SL-breach-vakt: hvis 15m-close er ≤ SL for BUY, bot
     stenger selv om server-side SL mangler. Beskytter mot scenarioet der
-    amend feilet og posisjonen ligger ubeskyttet på cTrader-server."""
+    amend feilet og posisjonen ligger ubeskyttet på cTrader-server.
+    Stubben har ingen kurs, så candlen gjelder alene."""
     client = _make_client_stub(symbol_map={"PLATINUM": 1}, symbol_price_digits={1: 2})
     entry, ex = _make_engines(
         client=client,
@@ -2311,7 +2313,8 @@ def test_p0_sl_breach_closes_sell_when_close_above_stop(
     active_states: list[TradeState],
     tmp_path: Path,
 ) -> None:
-    """Speilbilde for SELL: close ≥ SL → stenger."""
+    """Speilbilde for SELL: close ≥ SL → stenger. Heller ikke her er
+    kursen nå kjent."""
     client = _make_client_stub(symbol_map={"AUDUSD": 1}, symbol_price_digits={1: 5})
     entry, ex = _make_engines(
         client=client,
@@ -2340,6 +2343,7 @@ def test_p0_sl_breach_closes_sell_when_close_above_stop(
     )
     ex.manage_open_positions(1, candle)
     client.close_position.assert_called_once()
+    assert state not in active_states
 
 
 def test_p0_sl_breach_skipped_when_stop_price_zero(
@@ -2348,8 +2352,8 @@ def test_p0_sl_breach_skipped_when_stop_price_zero(
     active_states: list[TradeState],
     tmp_path: Path,
 ) -> None:
-    """Hvis state.stop_price=0 (fersk MARKET-fill, amend pending), P0
-    skal IKKE prøve å stenge basert på SL — geo-spike kan fortsatt fyre."""
+    """Hvis state.stop_price=0 (tatt over uten stopp hos megler og i loggen),
+    P0 skal IKKE prøve å stenge basert på SL — geo-spike kan fortsatt fyre."""
     client = _make_client_stub(symbol_map={"EURUSD": 1})
     entry, ex = _make_engines(
         client=client,
@@ -2359,15 +2363,15 @@ def test_p0_sl_breach_skipped_when_stop_price_zero(
         tmp_path=tmp_path,
     )
     entry.atr14[1] = [0.0010] * 20
-    state = _in_trade_state(direction="buy", horizon="SWING")
+    state = _in_trade_state(direction="sell", horizon="SWING", t1_price=1.0750)
     state.stop_price = 0.0
     active_states.append(state)
     # Liten move (under geo-spike-terskel) — ingen close skal fyre
     candle = Candle(
         open=1.080,
-        high=1.080,
-        low=1.0795,
-        close=1.0796,
+        high=1.0805,
+        low=1.080,
+        close=1.0804,
         volume=0,
         timestamp=datetime.now(timezone.utc),
     )

@@ -108,7 +108,7 @@ WantedBy=multi-user.target
    oppdaterer `EntryEngine.signal_data`.
 6. **Per lukket 15m-candle:** `EntryEngine._on_candle_closed` evaluerer
    watchlist-signaler → filters → confirmation → execute. Deretter
-   `ExitEngine.manage_open_positions` — P1-P5 exit-prioritet.
+   `ExitEngine.manage_open_positions` — P0-P5 exit-prioritet.
 7. **Trade execution:** `_execute_trade_impl` gater via daily-loss, oil-
    geo, agri-session, korrelasjon → `client.send_new_order`.
 8. **ExecutionEvent:** `ExitEngine.on_execution` flipper state til
