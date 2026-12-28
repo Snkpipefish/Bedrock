@@ -101,8 +101,10 @@ WantedBy=multi-user.target
    connecter, autentiserer, henter symbol-liste, abonnerer på spots.
 3. **EntryEngine.on_symbols_ready** kalles én gang etter symbol-liste
    — initialiserer candle-buffere og indikator-arrays for hvert sid.
-4. **Historisk bootstrap:** 50 × 15m candles + 50 × 1H candles per
-   symbol. EMA9 + ATR14 beregnes når buffer er full nok.
+4. **Historisk bootstrap:** 15m- og 1H-candles for den siste uka per
+   symbol, og de 50 siste beholdes. Med `candles.close: low` brukes bare de
+   siste 12,5 timene av 15m-candlene. EMA9 + ATR14 beregnes når buffer er full
+   nok.
 5. **Polling-loop** fetcher /signals + /kill fra signal-server adaptivt
    (20s hvis SCALP-watchlist aktiv, ellers 60s). `on_signals`-callback
    oppdaterer `EntryEngine.signal_data`.
@@ -116,6 +118,29 @@ WantedBy=multi-user.target
 9. **Management:** trail, BE, weekend-SL-stramming via `amend_sl_tp`;
    partial/full close via `close_position`; PnL akkumuleres.
 10. **Signal-mottatt stop:** SIGTERM/SIGINT → reactor stop → exit.
+
+## Candler og sluttkurs
+
+Meglerens prismeldinger har åpning, topp og bunn for candlen som pågår, men
+ikke sluttkursen. `startup_only.candles.close` i bot.yaml velger hva boten
+bruker i stedet:
+
+- `low`: bunnen. Et salg får da alltid poenget for avvisning og et kjøp aldri.
+- `bid`: siste bid før neste candle begynte. Det er den riktige sluttkursen.
+
+Med `shadow: true` skriver boten de riktige candlene til `data/bot/candles/`.
+Mens `low` styrer, logger den også hva den ville gjort med dem:
+
+| Linje i loggen | Betydning |
+|---|---|
+| `[BEKREFT-SKYGGE]` | Poengene og ATR (15 min) med riktig sluttkurs. Kommer rett etter `[BEKREFT]` for samme candle. `nå` er ATR boten bruker, 0 når den mangler. |
+| `[STOPP-KURS]` | Kursen er på stoppen nå. Vanligvis lukker megleren posisjonen i samme øyeblikk, og da kommer det ikke mer. |
+| `[STOPP-SKYGGE]` | Candlen er ferdig, og posisjonen er fortsatt åpen. Med `bid` ville boten lukket den. Det er riktig når megleren mangler stoppen. Da står det `[RECONCILE-AVVIK]` for posisjonen, før eller etter. Den linja kommer bare én gang, så søk bakover i loggen. Etter T1 heter den `[T1-STOPP]`. Kursene på `[STOPP-KURS]` viser om det bare var spreaden som nådde stoppen. |
+
+Meglerens egne candler kommer ved hver innlogging og skrives til samme mappe. To
+skript bruker dem som fasit: `scripts/check_live_candles.py` for candlene boten
+bygger, og `scripts/check_session_bars.py` for dagsbarene motoren skal regne på
+(`config/price_bars.yaml`).
 
 ## Feilsøking
 

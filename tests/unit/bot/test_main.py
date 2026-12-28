@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
@@ -32,6 +32,7 @@ from bedrock.bot.config import (
     ReloadableConfig,
     apply_reloadable_inplace,
 )
+from bedrock.bot.entry import DEFAULT_CANDLE_LOG_DIR
 from bedrock.bot.state import TradePhase, TradeState
 
 # ─────────────────────────────────────────────────────────────
@@ -116,7 +117,6 @@ def test_build_bot_wires_all_modules(
     # Callback-wiring: client-callbacks peker til entry/exit-metoder
     # (sammenlign underliggende metode-referanse — MagicMock-identitet
     # funker ikke på bound methods direkte, men "im_func"/"__func__" gjør)
-    assert client._callbacks.on_spot == entry.on_spot
     assert client._callbacks.on_historical_bars == entry.on_historical_bars
     assert client._callbacks.on_symbols_ready == entry.on_symbols_ready
     assert client._callbacks.on_execution == exit_engine.on_execution
@@ -125,6 +125,17 @@ def test_build_bot_wires_all_modules(
 
     # Entry manage-callback peker til exit.manage_open_positions
     assert entry._manage_open_positions == exit_engine.manage_open_positions
+
+    # En kurs går til candlene først, så til stoppvakten.
+    order = MagicMock()
+    monkeypatch.setattr(entry, "on_spot", order.entry)
+    monkeypatch.setattr(exit_engine, "check_stops", order.exit)
+    event = MagicMock(symbolId=7)
+    client._callbacks.on_spot(event)
+    assert order.mock_calls == [call.entry(event), call.exit(7)]
+    assert entry._candle_rules is exit_engine._candle_rules is bot_config.startup_only.candles
+    assert entry._candle_log is not None
+    assert entry._candle_log._folder == DEFAULT_CANDLE_LOG_DIR
 
     # comms on_signals peker til entry.on_signals
     assert comms._on_signals == entry.on_signals

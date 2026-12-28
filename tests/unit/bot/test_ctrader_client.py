@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -32,6 +33,7 @@ from bedrock.bot.ctrader_client import (
     CtraderCredentials,
     load_credentials_from_env,
 )
+from bedrock.bot.instruments import INSTRUMENT_MAP
 
 # ─────────────────────────────────────────────────────────────
 # Fixtures
@@ -500,6 +502,50 @@ def test_request_historical_bars_h1_uses_h1_period(client: CtraderClient) -> Non
         client.request_historical_bars(symbol_id=7, period=H1_PERIOD, bars_back=50)
     req = send.call_args.args[0]
     assert req.period == H1_PERIOD
+
+
+def _sent_at_login(client: CtraderClient, step: str) -> list[Any]:
+    """Meldingene klienten sender i `step` når megleren har svart med symbolene."""
+    symbols = [
+        SimpleNamespace(symbolName=tickers[0], symbolId=i)
+        for i, tickers in enumerate(INSTRUMENT_MAP.values(), start=1)
+    ]
+    with (
+        patch("bedrock.bot.ctrader_client.reactor") as reactor,
+        patch("bedrock.bot.ctrader_client.task"),
+        patch.object(client, "send") as send,
+    ):
+        client._on_symbols_list(SimpleNamespace(symbol=symbols))
+        for call in reactor.callLater.call_args_list:
+            if call.args[1].__name__ == step:
+                call.args[1](*call.args[2:])
+    return [call.args[0] for call in send.call_args_list]
+
+
+def test_login_asks_for_a_week_of_history(client: CtraderClient) -> None:
+    """Markedet er stengt i helga, og korn og myke råvarer hver natt. Med noen
+    timers klokketid ble det for få candler til ATR."""
+    asked = _sent_at_login(client, "request_historical_bars")
+
+    week_ms = 7 * 24 * 3600 * 1000
+    assert len(asked) == 2 * len(INSTRUMENT_MAP)
+    assert {(r.period, r.toTimestamp - r.fromTimestamp) for r in asked} == {
+        (M15_PERIOD, week_ms),
+        (H1_PERIOD, week_ms),
+    }
+
+
+def test_login_asks_for_the_time_of_each_price(client: CtraderClient) -> None:
+    """Tidsstempelet avgjør hvilken candle en kurs hører til."""
+    from ctrader_open_api.messages.OpenApiMessages_pb2 import (
+        ProtoOASubscribeSpotsReq,  # pyright: ignore[reportAttributeAccessIssue]
+    )
+
+    sent = _sent_at_login(client, "_subscribe_symbol")
+
+    prices = [m for m in sent if isinstance(m, ProtoOASubscribeSpotsReq)]
+    assert len(prices) == len(INSTRUMENT_MAP)
+    assert all(m.subscribeToSpotTimestamp for m in prices)
 
 
 # ─────────────────────────────────────────────────────────────

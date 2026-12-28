@@ -49,6 +49,21 @@ startup_only:
     # nullstiller tilstand i minnet for åpne posisjoner — siste utvei.
     stall_exit_sec: 120
 
+  # Sluttkursen på candlene boten bygger av prismeldingene (2026-12-28).
+  # Meldingene mangler den, og boten har brukt low i stedet: et salg får
+  # alltid poenget for avvisning, et kjøp aldri, og ATR blir opptil en femdel
+  # for høy.
+  #   close:  low = som før, bid = siste bid i candlen (riktig). Med bid ser
+  #           stoppvakten på hver kurs. Bytt helst uten åpne SCALP- og
+  #           SWING-posisjoner: riktig ATR gjør trailen opptil 17 % kortere.
+  #   shadow: candlene skrives til data/bot/candles/. Mens low styrer, logges
+  #           det hva bekreftelsen og stoppvakten ville gjort med riktig close
+  #           ([BEKREFT-SKYGGE], [STOPP-KURS], [STOPP-SKYGGE]). Styrer ingen
+  #           handler.
+  candles:
+    close: low
+    shadow: true
+
 reloadable:
   # 3-punkt confirmation (body, wick-rejection, EMA-gradient)
   # Scoring-modell — krev minst min_score av 3 poeng.

@@ -6,6 +6,7 @@ Port av `~/scalp_edge/trading_bot.py` per Fase 8-plan
 - `state`: dataclasses (TradePhase, Candle, TradeState, CandleBuffer)
 - `instruments`: instrument-lookup-konstanter (INSTRUMENT_MAP, FX_USD_DIRECTION, osv.)
 - `config`: Pydantic-modell for `config/bot.yaml` med startup_only/reloadable split
+- `candles`: candler med riktig sluttkurs, og indikatorene av dem
 - `ctrader_client`: Twisted + Protobuf + reconnect (kommer session 41)
 - `comms`: signal-server HTTP (kommer session 42)
 - `safety`: daily-loss, kill-switch, fetch-fail (kommer session 42)

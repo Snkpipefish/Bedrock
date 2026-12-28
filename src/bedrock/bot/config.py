@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -63,6 +63,29 @@ class ReconnectConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class CandlesConfig(BaseModel):
+    """Sluttkursen på candlene boten bygger av prismeldingene (startup_only).
+
+    Meglerens meldinger mangler den, og boten har brukt low i stedet. Et salg
+    får da alltid poenget for avvisning og et kjøp aldri, og ATR blir opptil en
+    femdel for høy. Se `bedrock.bot.candles`.
+
+    - close: `low` = som før. `bid` = siste bid i candlen. Da følger to ting
+      med: indikatorene har med candlen som nettopp lukket, og vakten som lukker
+      når megleren mangler stoppen, ser på hver kurs (`ExitEngine.check_stops`).
+      Med riktig close alene ville den oppdaget det senere enn før for kjøp.
+    - shadow: candlene skrives til data/bot/candles/. Mens `low` styrer, logges
+      det også hva bekreftelsen ([BEKREFT-SKYGGE]) og stoppvakten
+      ([STOPP-KURS], [STOPP-SKYGGE]) ville gjort med riktig close. Styrer ingen
+      handler.
+    """
+
+    close: Literal["low", "bid"] = "low"
+    shadow: bool = True
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class StartupOnlyConfig(BaseModel):
     """Felter som krever bot-restart for å aktivere endring.
 
@@ -75,6 +98,7 @@ class StartupOnlyConfig(BaseModel):
     # env-var-streng hvis bot skal snakke med en remote signal-server.
     signal_api_key_env: str | None = None
     reconnect: ReconnectConfig = Field(default_factory=ReconnectConfig)
+    candles: CandlesConfig = Field(default_factory=CandlesConfig)
 
     model_config = ConfigDict(extra="forbid")
 

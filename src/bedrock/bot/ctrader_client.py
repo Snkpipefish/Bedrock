@@ -228,6 +228,10 @@ _WATCHDOG_INTERVAL_SEC = 30
 # timene som gjaldt før, var det for få nesten hver søndag og langt ut på
 # mandagen, for markedet er stengt i to døgn (lenger i høytidene).
 _H1_HISTORY_HOURS = 7 * 24
+# 15-minutterscandlene hentes like langt tilbake, for korn og myke råvarer er
+# stengt hver natt også. `candles.close: low` bruker bare de siste 12,5 timene
+# av dem, som før (se `EntryEngine._load_history_on_low`).
+_M15_HISTORY_BARS = 7 * 24 * 4
 
 
 # ─────────────────────────────────────────────────────────────
@@ -1236,6 +1240,7 @@ class CtraderClient:
             req_spot = ProtoOASubscribeSpotsReq()
             req_spot.ctidTraderAccountId = account_id
             req_spot.symbolId.append(sid)
+            req_spot.subscribeToSpotTimestamp = True
             self.send(req_spot)
 
             req_bar = ProtoOASubscribeLiveTrendbarReq()
@@ -1280,7 +1285,11 @@ class CtraderClient:
         hist_start = detail_delay + 1.0
         for i, sid in enumerate(sids):
             reactor.callLater(  # type: ignore[attr-defined]
-                hist_start + i * 2.0, self.request_historical_bars, sid, M15_PERIOD
+                hist_start + i * 2.0,
+                self.request_historical_bars,
+                sid,
+                M15_PERIOD,
+                _M15_HISTORY_BARS,
             )
 
         # Historiske 1H candles (2.5 s mellom hvert symbol)

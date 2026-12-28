@@ -33,8 +33,9 @@ Wire-up-rekkefølge:
   7. Instansier EntryEngine
   8. Instansier ExitEngine med entry-ref
   9. Wire: entry.set_manage_open_positions(exit.manage_open_positions)
- 10. Wire client.callbacks (on_spot/on_historical_bars/on_symbols_ready
-     → entry; on_execution/on_trailing_sl_changed/on_order_error/on_reconcile → exit)
+ 10. Wire client.callbacks (on_spot → entry, og så exit.check_stops;
+     on_historical_bars/on_symbols_ready → entry;
+     on_execution/on_trailing_sl_changed/on_order_error/on_reconcile → exit)
  11. Wire comms-callbacks: on_signals → entry.on_signals,
      on_kill_ids → helper som setter state.kill_switch
  12. Registrer signal-handlers (SIGHUP/SIGTERM/SIGINT)
@@ -51,6 +52,7 @@ import signal
 import sys
 from typing import Any
 
+from bedrock.bot.candles import CandleLog
 from bedrock.bot.comms import (
     SignalComms,
     adaptive_poll_interval,
@@ -67,7 +69,7 @@ from bedrock.bot.ctrader_client import (
     CtraderClient,
     load_credentials_from_env,
 )
-from bedrock.bot.entry import EntryEngine
+from bedrock.bot.entry import DEFAULT_CANDLE_LOG_DIR, EntryEngine
 from bedrock.bot.exit import ExitEngine
 from bedrock.bot.safety import SafetyMonitor
 from bedrock.bot.state import TradePhase, TradeState
@@ -140,6 +142,8 @@ def build_bot(
         safety=safety,
         config=bot_config.reloadable,
         active_states=active_states,
+        candles=bot_config.startup_only.candles,
+        candle_log=CandleLog(DEFAULT_CANDLE_LOG_DIR),
     )
 
     exit_engine = ExitEngine(
@@ -148,13 +152,19 @@ def build_bot(
         config=bot_config.reloadable,
         active_states=active_states,
         entry=entry,
+        candles=bot_config.startup_only.candles,
     )
 
     # Wire: entry manage-callback → exit.manage_open_positions
     entry.set_manage_open_positions(exit_engine.manage_open_positions)
 
+    def on_spot(event: Any) -> None:
+        # Candlene først: første kurs i en ny candle hører ikke til den forrige.
+        entry.on_spot(event)
+        exit_engine.check_stops(event.symbolId)
+
     # Wire: CtraderClient-callbacks
-    callbacks.on_spot = entry.on_spot
+    callbacks.on_spot = on_spot
     callbacks.on_historical_bars = entry.on_historical_bars
     callbacks.on_symbols_ready = entry.on_symbols_ready
     callbacks.on_execution = exit_engine.on_execution
@@ -291,6 +301,8 @@ def main(argv: list[str] | None = None) -> int:
     log.info(
         "  %d instrumenter, %d pris-feeds", len(client.symbol_map), len(client.price_feed_sids)
     )
+    candles = bot_config.startup_only.candles
+    log.info("  Candler: close=%s, skygge=%s", candles.close, "på" if candles.shadow else "av")
     log.info("═══════════════════════════════════════")
 
     # Blokkerende — kjører til reactor.stop() via SIGTERM/SIGINT/fatal

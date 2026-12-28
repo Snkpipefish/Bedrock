@@ -25,7 +25,7 @@ Scope NOT i denne session:
 Wire-up i `bot/__main__.py` (session 46):
     entry = EntryEngine(client=..., safety=..., config=..., ...)
     exit_engine = ExitEngine(...)  # session 45
-    client.callbacks.on_spot = entry.on_spot
+    client.callbacks.on_spot = entry.on_spot, og så exit_engine.check_stops
     client.callbacks.on_historical_bars = entry.on_historical_bars
     client.callbacks.on_symbols_ready = entry.on_symbols_ready
     client.callbacks.on_execution = exit_engine.on_execution
@@ -46,10 +46,22 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
-from bedrock.bot.config import ReloadableConfig
+from bedrock.bot.candles import (
+    PERIOD_MINUTES,
+    CandleLog,
+    Closed,
+    Confirmation,
+    LiveCandles,
+    atr14,
+    bar_prices,
+    bar_start,
+    confirm,
+    sent_at,
+)
+from bedrock.bot.config import CandlesConfig, ReloadableConfig
 from bedrock.bot.ctrader_client import H1_PERIOD, M5_PERIOD, M15_PERIOD, CtraderClient
 from bedrock.bot.instruments import (
     AGRI_INSTRUMENTS,
@@ -78,6 +90,10 @@ _QUOTE_CURRENCY: dict[str, str] = {
     "USDNOK": "NOK",
 }
 
+# Så langt tilbake 15-minutterscandlene går når low er close (som før). Megleren
+# tok også med candlen som pågikk da vinduet begynte.
+_LOW_MODE_M15_HISTORY = timedelta(minutes=(50 + 1) * 15)
+
 log = logging.getLogger("bedrock.bot.entry")
 
 
@@ -86,6 +102,8 @@ DEFAULT_CONFIRMATION_STATS_PATH = (
 )
 
 DEFAULT_TRADE_LOG_PATH = Path.home() / "bedrock" / "data" / "bot" / "signal_log.json"
+
+DEFAULT_CANDLE_LOG_DIR = Path.home() / "bedrock" / "data" / "bot" / "candles"
 
 # ─────────────────────────────────────────────────────────────
 # Permanent-disabled-guard (session 2026-05-26)
@@ -167,6 +185,8 @@ class EntryEngine:
         manage_open_positions: ManagePositionsCallback = _noop,
         stats_path: Path | None = None,
         trade_log_path: Path | None = None,
+        candles: CandlesConfig | None = None,
+        candle_log: CandleLog | None = None,
     ) -> None:
         self._client = client
         self._safety = safety
@@ -192,6 +212,15 @@ class EntryEngine:
         self.atr14_5m: dict[int, float] = {}
         self.ema9_h1: dict[int, list[float]] = {}
         self.atr14_h1: dict[int, list[float]] = {}
+
+        # Candlene med riktig sluttkurs. Med `candles.close: bid` er det de som
+        # havner i bufferne over. Ellers følger de bare med i skygge.
+        self.live_candles = LiveCandles()
+        self._candle_rules = candles or CandlesConfig()
+        self._right_close = self._candle_rules.close == "bid"
+        self._candle_log = candle_log
+        self._recorded: dict[tuple[int, int], datetime] = {}  # siste fra megleren
+        self._shadow_failed = False
 
         # Siste signal-data (satt av on_signals-callback fra comms)
         self.signal_data: dict[str, Any] | None = None
@@ -246,6 +275,7 @@ class EntryEngine:
             self.atr14[sid] = []
             self.ema9_h1[sid] = []
             self.atr14_h1[sid] = []
+        self.live_candles.on_login()
 
     def on_signals(self, data: dict[str, Any]) -> None:
         """Kalles av SignalComms når /signals har gitt fersk respons."""
@@ -328,7 +358,6 @@ class EntryEngine:
         """Bootstrap candle_buffers fra historical /15m eller /1H bars."""
         sid = res.symbolId
         digits = self._client.symbol_digits.get(sid, 5)
-        div = 10**digits
         period = res.period if res.HasField("period") else M15_PERIOD
 
         buf = (
@@ -336,27 +365,12 @@ class EntryEngine:
         )
         if not buf:
             return
-
-        for bar in res.trendbar:
-            low_i = bar.low if bar.HasField("low") else 0
-            close_i = low_i + bar.deltaClose if bar.HasField("deltaClose") else low_i
-            open_i = low_i + bar.deltaOpen if bar.HasField("deltaOpen") else close_i
-            high_i = low_i + bar.deltaHigh if bar.HasField("deltaHigh") else close_i
-            low = low_i / div
-            close = close_i / div
-            open_ = open_i / div
-            high = high_i / div
-            ts = datetime.fromtimestamp(bar.utcTimestampInMinutes * 60, tz=timezone.utc)
-            buf.candles.append(
-                Candle(
-                    open=open_,
-                    high=high,
-                    low=low,
-                    close=close,
-                    volume=bar.volume,
-                    timestamp=ts,
-                )
-            )
+        self._follow_candles(lambda: self._follow_history(sid, period, res.trendbar, digits))
+        if self._right_close:
+            buf.candles.clear()
+            buf.candles.extend(self.live_candles.closed(sid, period))
+        else:
+            self._load_history_on_low(buf, period, res.trendbar, digits)
 
         name = next((k for k, v in self._client.symbol_map.items() if v == sid), str(sid))
         if period == H1_PERIOD:
@@ -378,11 +392,41 @@ class EntryEngine:
                 ema_str,
             )
 
+    def _load_history_on_low(self, buf: CandleBuffer, period: int, bars: Any, digits: int) -> None:
+        div = 10**digits
+        oldest = datetime.now(timezone.utc) - _LOW_MODE_M15_HISTORY
+        for bar in bars:
+            if period != H1_PERIOD and bar_start(bar.utcTimestampInMinutes) <= oldest:
+                continue
+            low_i = bar.low if bar.HasField("low") else 0
+            close_i = low_i + bar.deltaClose if bar.HasField("deltaClose") else low_i
+            open_i = low_i + bar.deltaOpen if bar.HasField("deltaOpen") else close_i
+            high_i = low_i + bar.deltaHigh if bar.HasField("deltaHigh") else close_i
+            low = low_i / div
+            close = close_i / div
+            open_ = open_i / div
+            high = high_i / div
+            ts = datetime.fromtimestamp(bar.utcTimestampInMinutes * 60, tz=timezone.utc)
+            buf.candles.append(
+                Candle(
+                    open=open_,
+                    high=high,
+                    low=low,
+                    close=close,
+                    volume=bar.volume,
+                    timestamp=ts,
+                )
+            )
+
     def on_spot(self, event: Any) -> None:
         """Route spot-events — plukker trendbar-data embedded i SpotEvent."""
         sid = event.symbolId
         # Pris-feed-symboler har ingen candles — hopp over trendbar-håndtering
         if sid not in self.candle_buffers:
+            return
+        closed = self._follow_candles(lambda: self._follow_spot(event))
+        if self._right_close:
+            self._take_closed(sid, closed)
             return
         for bar in event.trendbar:
             if bar.period == M15_PERIOD:
@@ -391,6 +435,106 @@ class EntryEngine:
                 self._handle_trendbar(sid, bar, self.m5_candle_buffers, fire_on_close=False)
             elif bar.period == H1_PERIOD:
                 self._handle_trendbar_h1(sid, bar)
+
+    # ─────────────────────────────────────────────────────────
+    # Candlene med riktig sluttkurs (`bedrock.bot.candles`)
+    # ─────────────────────────────────────────────────────────
+
+    def _follow_candles(self, step: Callable[[], list[Closed] | None]) -> list[Closed]:
+        """Kjør ett steg for `live_candles`.
+
+        Så lenge de bare går i skygge, skal en feil der ikke stoppe handelen:
+        den logges én gang, og skyggen er av til boten starter på nytt.
+        """
+        if self._right_close:
+            return step() or []
+        if not self._candle_rules.shadow or self._shadow_failed:
+            return []
+        try:
+            return step() or []
+        except Exception:
+            self._shadow_failed = True
+            log.exception(
+                "[CANDLE-SKYGGE] feilet og er av til neste oppstart. Handelen går som før."
+            )
+            return []
+
+    def _follow_spot(self, event: Any) -> list[Closed]:
+        """Ta inn prismeldingen, og skriv candlene som lukket, til fil."""
+        sid = event.symbolId
+        bid = self._client.last_bid.get(sid)
+        if not bid:
+            return []
+        digits = self._client.symbol_digits.get(sid, 5)
+        closed = self.live_candles.on_spot(event, digits, bid, sent_at(event))
+        for done in closed:
+            # bid og ask er den første kursen etterpå, altså den boten ville
+            # handlet på.
+            self._record_candles(
+                "bot",
+                sid,
+                [(done.period, done.candle)],
+                before=done.before,
+                seen=done.seen,
+                bid=bid,
+                ask=self._client.last_ask.get(sid),
+                sent=event.timestamp if event.HasField("timestamp") else None,
+            )
+        return closed
+
+    def _take_closed(self, sid: int, closed: list[Closed]) -> None:
+        """Ta i bruk candlene som lukket. Indikatorene har dem med før
+        15-minutterscandlen dømmes. De på 5 minutter brukes bare av
+        bekreftelsen, som leser dem selv."""
+        buffers = {M15_PERIOD: self.candle_buffers, H1_PERIOD: self.h1_candle_buffers}
+        for done in closed:
+            if done.period in buffers:
+                buffers[done.period][sid].candles.append(done.candle)
+        if closed:
+            self._update_indicators(sid)
+            self._update_indicators_h1(sid)
+        for done in closed:
+            if done.period == M15_PERIOD:
+                self._on_candle_closed(sid, done.candle)
+
+    def _follow_history(self, sid: int, period: int, bars: Any, digits: int) -> None:
+        """Ta inn meglerens egne candler ved innlogging.
+
+        De ferdige som ikke er skrevet før, går til fil. De er fasiten for
+        candlene boten bygger, og går over tiden boten var borte.
+        """
+        candles = []
+        finished = datetime.now(timezone.utc) - timedelta(minutes=PERIOD_MINUTES[period])
+        for bar in bars:
+            start = bar_start(bar.utcTimestampInMinutes)
+            if start > finished:  # pågår, og bygges av prismeldingene
+                continue
+            open_, high, low, close = bar_prices(bar, digits)
+            candles.append(Candle(open_, high, low, low if close is None else close, 0, start))
+        self.live_candles.load_history(sid, period, candles)
+
+        last = self._recorded.get((sid, period))
+        new = [c for c in candles if not last or c.timestamp > last]
+        if new:
+            self._recorded[sid, period] = max(c.timestamp for c in new)
+            self._record_candles("megler", sid, [(period, c) for c in new])
+
+    def _record_candles(
+        self,
+        source: Literal["bot", "megler"],
+        sid: int,
+        candles: list[tuple[int, Candle]],
+        **extra: Any,
+    ) -> None:
+        """Skriv candlene til fil. Går det ikke, handler boten videre uten."""
+        if self._candle_log is None or not self._candle_rules.shadow:
+            return
+        name = next((k for k, v in self._client.symbol_map.items() if v == sid), str(sid))
+        try:
+            self._candle_log.write(source, name, candles, **extra)
+        except OSError:
+            self._candle_log = None
+            log.exception("[CANDLE-LOGG] kunne ikke skrives og er av til neste oppstart.")
 
     # ─────────────────────────────────────────────────────────
     # Trendbar-handling
@@ -1072,52 +1216,18 @@ class EntryEngine:
     ) -> bool:
         """3-punkt scoring: body ≥ cfg.body_threshold_atr_pct × 5m-ATR,
         wick-rejection, EMA9-gradient peker riktig vei."""
-        ema_curr = self.get_ema9(symbol_id, offset=0)
-        ema_prev = self.get_ema9(symbol_id, offset=1)
-        if ema_curr is None or ema_prev is None:
+        points = (
+            self._confirm_on_bid(sig, symbol_id)
+            if self._right_close
+            else self._confirm_on_low(sig, symbol_id, candle)
+        )
+        if points is None:
             log.debug("[BEKREFT] %s — EMA9 ikke klar ennå.", sig.get("id"))
             return False
-
-        close = candle.close
-        open_ = candle.open
-        high = candle.high
-        low = candle.low
-        is_buy = sig.get("direction") == "buy"
-        entry_zone = sig.get("entry_zone") or [0, 0]
-        zone_lo, zone_hi = entry_zone[0], entry_zone[1]
-
-        # Poeng 1: candle-body ≥ body_threshold × 5m-ATR
-        atr_5m = self.atr14_5m.get(symbol_id)
-        body = abs(close - open_)
-        if atr_5m and atr_5m > 0:
-            body_ok = body >= self._config.confirmation.body_threshold_atr_pct * atr_5m
-        else:
-            body_ok = close != open_  # fallback: ikke doji
-
-        # Poeng 2: wick-rejection
-        if is_buy:
-            wick_ok = low <= zone_hi and close > (high + low) / 2
-        else:
-            wick_ok = high >= zone_lo and close < (high + low) / 2
-
-        # Poeng 3: EMA9 gradient
-        atr_15m = self.get_atr14(symbol_id) or 1
-        gradient = (ema_curr - ema_prev) / atr_15m
-        if is_buy:
-            ema_ok = gradient >= self._config.confirmation.ema_gradient_buy_min
-        else:
-            ema_ok = gradient <= self._config.confirmation.ema_gradient_sell_max
-
-        score = sum([body_ok, wick_ok, ema_ok])
-        log.info(
-            "[BEKREFT] %s score=%d/3 body=%s wick=%s ema=%s (grad=%+.3f)",
-            sig.get("id"),
-            score,
-            "✓" if body_ok else "✗",
-            "✓" if wick_ok else "✗",
-            "✓" if ema_ok else "✗",
-            gradient,
-        )
+        score = points.score
+        log.info("[BEKREFT] %s %s", sig.get("id"), points)
+        if not self._right_close:
+            self._log_shadow_confirmation(sig, symbol_id, candle)
 
         # Krev strict_score hvis motstridende FX USD-retning med åpne trades
         required = min_score
@@ -1158,6 +1268,77 @@ class EntryEngine:
             log.info("[BEKREFTET] %s ✅ (%d/%d)", sig.get("id"), score, required)
             return True
         return False
+
+    def _confirm_on_low(
+        self, sig: dict[str, Any], symbol_id: int, candle: Candle
+    ) -> Confirmation | None:
+        """Poengene slik de alltid er regnet: close er low, og indikatorene
+        mangler candlen som nettopp lukket."""
+        ema_curr = self.get_ema9(symbol_id, offset=0)
+        ema_prev = self.get_ema9(symbol_id, offset=1)
+        if ema_curr is None or ema_prev is None:
+            return None
+
+        close = candle.close
+        open_ = candle.open
+        high = candle.high
+        low = candle.low
+        is_buy = sig.get("direction") == "buy"
+        entry_zone = sig.get("entry_zone") or [0, 0]
+        zone_lo, zone_hi = entry_zone[0], entry_zone[1]
+
+        # Poeng 1: candle-body ≥ body_threshold × 5m-ATR
+        atr_5m = self.atr14_5m.get(symbol_id)
+        body = abs(close - open_)
+        if atr_5m and atr_5m > 0:
+            body_ok = body >= self._config.confirmation.body_threshold_atr_pct * atr_5m
+        else:
+            body_ok = close != open_  # fallback: ikke doji
+
+        # Poeng 2: wick-rejection
+        if is_buy:
+            wick_ok = low <= zone_hi and close > (high + low) / 2
+        else:
+            wick_ok = high >= zone_lo and close < (high + low) / 2
+
+        # Poeng 3: EMA9 gradient
+        atr_15m = self.get_atr14(symbol_id) or 1
+        gradient = (ema_curr - ema_prev) / atr_15m
+        if is_buy:
+            ema_ok = gradient >= self._config.confirmation.ema_gradient_buy_min
+        else:
+            ema_ok = gradient <= self._config.confirmation.ema_gradient_sell_max
+        return Confirmation(body=body_ok, wick=wick_ok, ema=ema_ok, gradient=gradient)
+
+    def _confirm_on_bid(self, sig: dict[str, Any], symbol_id: int) -> Confirmation | None:
+        """Poengene med riktig sluttkurs. Indikatorene har med candlen som nettopp
+        lukket."""
+        return confirm(
+            self.live_candles.closed(symbol_id, M15_PERIOD),
+            self.live_candles.closed(symbol_id, M5_PERIOD),
+            is_buy=sig.get("direction") == "buy",
+            zone=sig.get("entry_zone") or [0, 0],
+            rules=self._config.confirmation,
+        )
+
+    def _log_shadow_confirmation(self, sig: dict[str, Any], symbol_id: int, candle: Candle) -> None:
+        """Hva ville bekreftelsen sagt med riktig close? Bare til loggen."""
+
+        def step() -> None:
+            m15 = self.live_candles.closed(symbol_id, M15_PERIOD)
+            if not m15 or m15[-1].timestamp != candle.timestamp:
+                log.info("[BEKREFT-SKYGGE] %s mangler candlen", sig.get("id"))
+                return
+            log.info(
+                "[BEKREFT-SKYGGE] %s %s close=%.5f ATR=%.5f (nå %.5f)",
+                sig.get("id"),
+                self._confirm_on_bid(sig, symbol_id),
+                m15[-1].close,
+                atr14(m15) or 0,
+                self.get_atr14(symbol_id) or 0,
+            )
+
+        self._follow_candles(step)
 
     def _save_confirmation_stats(self) -> None:
         """Atomic write av confirmation-stats."""

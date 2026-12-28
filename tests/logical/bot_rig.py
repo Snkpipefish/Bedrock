@@ -23,11 +23,13 @@ from unittest.mock import MagicMock
 from ctrader_open_api.messages.OpenApiMessages_pb2 import (
     ProtoOAExecutionEvent,
     ProtoOAReconcileRes,
+    ProtoOASpotEvent,
     ProtoOATrailingSLChangedEvent,
 )
 from ctrader_open_api.messages.OpenApiModelMessages_pb2 import ProtoOADeal, ProtoOAExecutionType
 
-from bedrock.bot.config import ReloadableConfig
+from bedrock.bot.config import CandlesConfig, ReloadableConfig
+from bedrock.bot.ctrader_client import M15_PERIOD
 from bedrock.bot.entry import EntryEngine
 from bedrock.bot.exit import ExitEngine
 from bedrock.bot.safety import SafetyMonitor
@@ -41,6 +43,7 @@ ENTRY, STOP, T1 = 1.0800, 1.0700, 1.0900
 ATR = 10 * PIP
 SWING_TRAIL = 3.5  # exit_trail_atr_mult for fx/SWING i signalene
 FALLBACK_TRAIL = 2.5  # reserveverdien for fx i bot.yaml
+FIRST_QUARTER = 30_000_000  # minutter siden 1970
 SENT = object()
 
 
@@ -213,8 +216,16 @@ class Broker:
 class Bot:
     """Én bot-prosess. `restart()` gir den neste, med tomt minne."""
 
-    def __init__(self, broker: Broker, config: ReloadableConfig, folder: Path) -> None:
+    def __init__(
+        self,
+        broker: Broker,
+        config: ReloadableConfig,
+        folder: Path,
+        candles: CandlesConfig | None = None,
+    ) -> None:
         self.broker, self.config, self.folder = broker, config, folder
+        self.candles = candles or CandlesConfig()
+        self.quarter = FIRST_QUARTER  # candlen som pågår (`play_candle`)
         self.states: list[TradeState] = []
         client = MagicMock()
         client.symbol_map = {"EURUSD": SID}
@@ -240,6 +251,7 @@ class Bot:
             active_states=self.states,
             stats_path=folder / "stats.json",
             trade_log_path=log_path,
+            candles=self.candles,
         )
         self.exit = ExitEngine(
             client=client,
@@ -248,6 +260,7 @@ class Bot:
             active_states=self.states,
             entry=self.entry,
             trade_log_path=log_path,
+            candles=self.candles,
         )
         # Riggen går på den ekte klokka. Uten dette strammes stoppen for helga
         # når testene kjøres fredag kveld.
@@ -265,7 +278,7 @@ class Bot:
         self.broker.events.clear()
         self.broker.checks.clear()
         self.broker.selling = False
-        fresh = Bot(self.broker, self.config, self.folder)
+        fresh = Bot(self.broker, self.config, self.folder, self.candles)
         fresh.reconcile()
         return fresh
 
@@ -353,6 +366,7 @@ class Bot:
         `bid` er kursen nå når den er en annen: live-candles har close = low."""
         self.quote(close if bid is None else bid)
         self.receive()
+        self.exit.check_stops(SID)
         self.exit.manage_open_positions(
             SID,
             Candle(
@@ -365,6 +379,41 @@ class Bot:
             ),
         )
         self.receive()
+
+    def price_message(self, seen: list[float], quarter: int) -> None:
+        """Meldingen når candlen har vært innom `seen`. Den siste er kursen nå.
+        Baren har bunn og topp så langt, men ikke close."""
+        self.quote(seen[-1])
+        broker = self.broker
+        assert not (broker.stop and broker.has_passed(broker.stop)), "megleren ville lukket selv"
+        self.receive()
+        event = ProtoOASpotEvent()
+        event.ctidTraderAccountId, event.symbolId = 1, SID
+        event.bid, event.ask = round(broker.bid * 1e5), round(broker.ask * 1e5)
+        bar = event.trendbar.add()
+        bar.volume, bar.period, bar.utcTimestampInMinutes = 1, M15_PERIOD, quarter
+        bar.low = round(min(seen) * 1e5)
+        bar.deltaHigh = round((max(seen) - min(seen)) * 1e5)
+        self.entry.on_spot(event)
+        self.exit.check_stops(SID)
+        self.receive()
+
+    def prices(self, start: float, *pips: float) -> list[float]:
+        """Kursene `pips` forbi nivået `start`, speilet for et salg."""
+        return [round(self.level(start + distance * PIP), 5) for distance in pips]
+
+    def play_candle(self, start: float, *pips: float) -> None:
+        """En candle som går innom `pips` forbi `start` i rekkefølge. Den lukker
+        når første kurs i neste kvarter kommer, og den er lik den siste."""
+        path = self.prices(start, *pips)
+        for i in range(len(path)):
+            self.price_message(path[: i + 1], self.quarter)
+        self.quarter += 15
+        self.price_message(path[-1:], self.quarter)
+
+    def lose_the_stop(self) -> None:
+        """Megleren mangler stoppen, og tar ikke imot en ny. Boten vet det ikke."""
+        self.broker.stop, self.broker.trailing, self.broker.refuse_amends = 0.0, False, True
 
     @property
     def state(self) -> TradeState:

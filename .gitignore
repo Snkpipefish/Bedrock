@@ -56,6 +56,8 @@ data/bot/*.tmp
 # Backuper skriptene legger ved siden av handelsloggen (samme kontodata)
 data/bot/signal_log.json.bak-*
 data/bot/confirmation_stats.json
+# Candlene boten bygger, og meglerens (startup_only.candles.shadow i bot.yaml)
+data/bot/candles/
 
 # Sub-fase 12.11+: signals_bot.json regenereres av hver fetcher's
 # ExecStartPost (signals-all). Kildekontrollering forårsaker konstante

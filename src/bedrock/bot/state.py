@@ -97,8 +97,11 @@ class TradeState:
     # Stoppen (den strammeste av `stop_price` og `trail_level`) da 15m-candlen
     # begynte, eller da ordren ble fylt. 0 = ukjent: første candle etter at boten
     # tok over posisjonen. Er stoppen strammet siden, kan bunnen av candlen være
-    # eldre enn den (`ExitEngine._effective_close`).
+    # eldre enn den (`ExitEngine._effective_close`). Brukes med `close: low`.
     candle_start_stop: float = 0.0
+    # Kursen har vært på stoppen (`ExitEngine.check_stops`). Lagres ikke, så
+    # etter en omstart teller bare nye kurser.
+    stop_touched: bool = False
     # Posisjoner boten trailer: megleren har sagt at den har stoppen (og målet)
     # boten ga den. Da sendes ikke den samme stoppen på nytt.
     stop_confirmed: bool = False

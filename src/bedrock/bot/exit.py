@@ -28,13 +28,16 @@ Wire-up (session 46 `bot/__main__.py`):
         active_states=active_states, entry=entry,
     )
     entry.set_manage_open_positions(exit_engine.manage_open_positions)
+    client.callbacks.on_spot = entry.on_spot, og så exit_engine.check_stops
     client.callbacks.on_execution = exit_engine.on_execution
     client.callbacks.on_reconcile = exit_engine.on_reconcile
     client.callbacks.on_order_error = exit_engine.on_order_error
 
-Exit-prioritet (P0 → P5). Reglene dømmer etter candlens close, eller etter
-kursen nå når candlen kan være eldre enn stoppen (`_effective_close`):
-  P0  Software-SL: close er forbi stop_price → STENG
+Exit-prioritet (P0 → P5). Reglene dømmer etter candlens close. Med
+`candles.close: low` gjelder kursen nå når candlen kan være eldre enn stoppen
+(`_effective_close`):
+  P0  Software-SL: close er forbi stop_price → STENG. Med `candles.close: bid`:
+       en kurs i candlen har vært på stoppen (`check_stops`) → STENG
   P1  Geo-spike (kun uten SL): move_against > geo_mult × ATR → STENG
   P2  Kill-switch: state.kill_switch satt → STENG
   P2.5 Weekend: fredag ≥20 CET → SCALP-lukk + SWING SL-stram
@@ -72,7 +75,7 @@ from threading import Lock
 from typing import TYPE_CHECKING, Any, NamedTuple
 from zoneinfo import ZoneInfo
 
-from bedrock.bot.config import ReloadableConfig
+from bedrock.bot.config import CandlesConfig, ReloadableConfig
 from bedrock.bot.ctrader_client import CtraderClient
 from bedrock.bot.instruments import get_group_name, signal_trail_mult
 from bedrock.bot.safety import SafetyMonitor
@@ -165,12 +168,16 @@ class ExitEngine:
         active_states: list[TradeState],
         entry: EntryEngine,
         trade_log_path: Path | None = None,
+        candles: CandlesConfig | None = None,
     ) -> None:
         self._client = client
         self._safety = safety
         self._config = config
         self._active_states = active_states
         self._entry = entry
+        self._candle_rules = candles or CandlesConfig()
+        self._right_close = self._candle_rules.close == "bid"
+        self._shadow_failed = False
         self._trade_log_path = trade_log_path or DEFAULT_TRADE_LOG_PATH
         self._lock = Lock()
         # Foreldreløse logg-linjer (`_book_orphan_log_entries`): posisjoner
@@ -216,7 +223,9 @@ class ExitEngine:
                 continue
 
             state.candles_since_entry += 1
-            close = self._effective_close(state, candle.close)
+            close = (
+                candle.close if self._right_close else self._effective_close(state, candle.close)
+            )
             horizon = (state.horizon or "SCALP").upper()
             is_makro = horizon == "MAKRO"
             # SWING+MAKRO holdes uten tids-tak og uten kortsiktig EMA9-exit;
@@ -242,17 +251,32 @@ class ExitEngine:
             # avvist (TRADING_BAD_STOPS, INVALID_REQUEST). Bot stenger
             # selv hvis pris allerede har gått forbi state.stop_price. Uten
             # stopp (tatt over uten stopp hos megler og i loggen) gjelder P1.
-            if _has_reached(state.direction, close, state.stop_price):
+            stop = _bot_stop(state) if self._right_close else state.stop_price
+            if (
+                state.stop_touched
+                if self._right_close
+                else _has_reached(state.direction, close, stop)
+            ):
                 log.warning(
-                    "[SL-BREACH] %s — close %.5f forbi SL %.5f (%s). STENGER software-side.",
+                    "[SL-BREACH] %s — kursen har vært på stoppen %.5f, close %.5f (%s). "
+                    "STENGER software-side.",
                     state.signal_id,
+                    stop,
                     close,
-                    state.stop_price,
                     "sell" if is_sell else "buy",
                 )
                 if self._close_all(state, close, "SL-BREACH"):
                     remove.append(state)
                 continue
+            if state.stop_touched:
+                log.info(
+                    "[STOPP-SKYGGE] %s — kursen har vært på stoppen %.5f, men posisjonen er "
+                    "fortsatt åpen (%s). Med riktig close ville boten stengt den nå.",
+                    state.signal_id,
+                    _bot_stop(state),
+                    "sell" if is_sell else "buy",
+                )
+                state.stop_touched = False
 
             # ── P1: Geo-spike ────────────────────────────────
             # Katastrofe-vern for posisjoner uten SL (stop_price=0). Med SL
@@ -554,14 +578,14 @@ class ExitEngine:
 
         - Etter T1 skal resten gå med BE + trail uten TP, og uten kjent T1
           (MAKRO, reconcile uten TP) finnes det ingen TP å beholde.
-        - `close` er kursen runden dømmer etter (`_effective_close`). Har den
-          nådd T1 (samme sammenligning som P3), tar P3 T1 i samme runde. Helge-
-          strammingen (P2.5) kjører før P3 og ser ennå ikke flagget.
+        - `close` er kursen runden dømmer etter. Har den nådd T1 (samme
+          sammenligning som P3), tar P3 T1 i samme runde. Helgestrammingen
+          (P2.5) kjører før P3 og ser ennå ikke flagget.
         - Ligger TP på eller bak siste kurs (kjøp: bid, salg: ask), kan
           megleren ikke ha den. Enten avviser den hele amenden, og da blir
           heller ikke den nye stoppen satt, eller så lukker den hele
-          posisjonen med en gang. Live-candles har close = low, så et kjøp
-          kan ha bid over T1 uten at candlen har «nådd» T1. En TP megleren
+          posisjonen med en gang. Med `candles.close: low` kan et kjøp ha
+          bid over T1 uten at candlen har «nådd» T1. En TP megleren
           faktisk har, er fylt før kursen kommer forbi den, så vakten tar
           ikke bort en TP som står hos megler. Uten kjent kurs sendes TP.
 
@@ -651,9 +675,9 @@ class ExitEngine:
         pd = self._client.symbol_price_digits.get(symbol_id, 5)
 
         # Megleren holder den avstanden stoppen har til kursen når den kommer
-        # fram, og for et salg er det ask. Live-candles har close = low. Regnet
-        # fra den fikk et salg som hadde snudd, for kort avstand (OIL BRENT
-        # 9. nov 2026: 1,18 der signalet ba om 1,43).
+        # fram, og for et salg er det ask. Regnet fra close fikk et salg som
+        # hadde snudd, for kort avstand (OIL BRENT 9. nov 2026: 1,18 der
+        # signalet ba om 1,43).
         price = self._exit_quote(state) or close
         if state.direction == "buy":
             new_trail = round(min(close, price) - trail_dist, pd)
@@ -744,11 +768,56 @@ class ExitEngine:
         den. Ukjent kurs regnes som nei."""
         return _has_reached(state.direction, self._exit_quote(state), stop)
 
-    def _effective_close(self, state: TradeState, close: float) -> float:
-        """Kursen runden dømmer etter: candlens close, eller kursen nå når
-        candlen kan være eldre enn stoppen.
+    def check_stops(self, symbol_id: int) -> None:
+        """Merk posisjonene der kursen er på stoppen. Kalles for hver kurs.
 
-        Live-candles har close = low, og megleren trailer stoppen opp etter
+        Et kjøp lukkes på bid og et salg på ask, så det er den kursen som
+        teller. Har megleren stoppen, lukker den selv. Er posisjonen åpen når
+        candlen er ferdig, mangler megleren stoppen, og P0 lukker. Med
+        `candles.close: low` logges det bare.
+
+        En kurs som ikke har rørt seg siden innloggingen, kan være gammel og
+        teller ikke.
+        """
+        if self._right_close:
+            self._mark_touched_stops(symbol_id)
+        elif self._candle_rules.shadow and not self._shadow_failed:
+            try:
+                self._mark_touched_stops(symbol_id)
+            except Exception:
+                self._shadow_failed = True
+                log.exception(
+                    "[STOPP-SKYGGE] feilet og er av til neste oppstart. Handelen går som før."
+                )
+
+    def _mark_touched_stops(self, symbol_id: int) -> None:
+        if self._client.quote_age_sec(symbol_id) > self._config.t1_check.max_quote_age_sec:
+            return
+        for state in self._active_states:
+            if state.symbol_id != symbol_id or state.phase != TradePhase.IN_TRADE:
+                continue
+            stop = _bot_stop(state)
+            if self._broker_has_stop(state, stop):
+                stop = state.stop_price  # botens tall kan være ett steg strammere
+            if state.stop_touched or not self._price_has_passed(state, stop):
+                continue
+            state.stop_touched = True
+            # Tidspunktet og kursene viser i ettertid om megleren lukket med en
+            # gang, og om det bare var spreaden som var på stoppen.
+            log.info(
+                "[STOPP-KURS] %s — kursen er på stoppen %.5f (%s, bid %.5f, ask %.5f).",
+                state.signal_id,
+                stop,
+                state.direction,
+                _as_float(self._client.last_bid.get(symbol_id, 0)),
+                _as_float(self._client.last_ask.get(symbol_id, 0)),
+            )
+
+    def _effective_close(self, state: TradeState, close: float) -> float:
+        """Kursen runden dømmer etter med `candles.close: low`: candlens close,
+        eller kursen nå når candlen kan være eldre enn stoppen.
+
+        Candlene har close = low, og megleren trailer stoppen opp etter
         kursen. Er stoppen hevet siden candlen begynte, kan den stå over bunnen
         uten at kursen har vært på den. Et kjøp ble da solgt mens kursen lå
         godt over stoppen. Var candlen forbi stoppen som gjaldt da den begynte,
