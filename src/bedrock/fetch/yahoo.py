@@ -59,8 +59,11 @@ _log = logging.getLogger(__name__)
 YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart"
 """Yahoo Finance chart-endepunkt-base."""
 
-YahooInterval = Literal["1d", "1wk", "1mo"]
+YahooInterval = Literal["60m", "1d", "1wk", "1mo"]
 """Støttede intervaller. Yahoo har flere men disse er de vi bruker."""
+
+HOURLY_HISTORY_DAYS = 729
+"""Så langt tilbake gir Yahoo ut timebarer (grensen er 730 dager)."""
 
 _DEFAULT_HEADERS = {
     "User-Agent": "Mozilla/5.0",
@@ -159,6 +162,36 @@ def fetch_yahoo_prices(
         raise YahooFetchError(f"Failed to parse Yahoo JSON for {ticker}: {exc}") from exc
 
     return parse_yahoo_chart(data, ticker)
+
+
+def fetch_yahoo_hourly(ticker: str, from_date: date, to_date: date) -> pd.DataFrame:
+    """Hent timebarer. `ts` er timens start, også for timen som pågår.
+
+    Samme feil og retry som `fetch_yahoo_prices`.
+    """
+    return place_last_quote(fetch_yahoo_prices(ticker, from_date, to_date, interval="60m"))
+
+
+def place_last_quote(bars: pd.DataFrame) -> pd.DataFrame:
+    """Rydd i siste kurs, som Yahoo legger bak timebarene som en egen rad.
+
+    Raden har klokkeslettet for siste handel (19:56:18), ikke timens start, og
+    lagret ville den blitt en ny rad ved hver henting, slik dagsbarene ble.
+    Vanligvis er kursen alt med i baren for timen, og da fjernes raden. På
+    amerikanske helligdager mangler barene for metaller og indekser i over et
+    døgn. Da er dette den eneste ferske kursen, og den blir baren for timen sin.
+
+    Timebarer begynner på hel time, eller på halv time på halve handelsdager. En
+    rad på halv time uten utslag og volum er siste kurs.
+    """
+    if bars.empty:
+        return bars
+    ts = pd.to_datetime(bars["ts"], utc=True)
+    traded = (bars["high"] > bars["low"]) | (bars["volume"] > 0)
+    is_bar = (ts == ts.dt.floor("h")) | ((ts == ts.dt.floor("30min")) & traded)
+    is_alone = ~is_bar & (ts >= ts[is_bar].max() + pd.Timedelta(hours=1))
+    placed = bars.assign(ts=ts.where(is_bar, ts.dt.floor("h")))[is_bar | is_alone]
+    return placed.drop_duplicates("ts").reset_index(drop=True)
 
 
 def parse_yahoo_chart(data: dict, ticker: str) -> pd.DataFrame:

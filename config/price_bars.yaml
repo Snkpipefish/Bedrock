@@ -1,0 +1,58 @@
+# Dagsbarer med én bar per handelsøkt, bygget av timebarer (2026-12-28).
+#
+# Feeden boten handler på, og setupene i UI, regner ATR, nivåer og trend på
+# radene i `prices`. Der er det ofte mange per dag, fordi Yahoos uferdige dagsbar
+# kan få nytt klokkeslett hver gang prisene hentes. Med shadow: true lages en
+# feed på øktbarene ved siden av, uten å styre noe (scripts/shadow_bot_feed.py).
+#
+# Bare skyggen leser denne fila. En feil her stopper ikke den ekte feeden.
+#
+# Schema: bedrock.config.price_bars.PriceBarsConfig (extra="forbid").
+
+shadow: true
+shadow_interval_min: 30   # høyst så ofte, og bare når prisene er hentet på nytt
+
+# En økt varer fra kl. 17 til kl. 17 i New York, som dagsbarene hos megleren.
+# Er det ingen handel fra kl. 8 til kl. 13 (helligdag), slås økta sammen med den
+# neste.
+session:
+  timezone: America/New_York
+  roll_hour: 17
+  day_from: 8
+  day_to: 13
+
+# Henting av timebarer fra Yahoo. Ett kall om gangen med pause mellom.
+hourly:
+  overlap_days: 2
+  pause_sec: 0.5
+  deadline_sec: 180
+
+# Yahoos løpende serier (KC=F) bytter kontrakt midt i økta i ukevis rundt hver
+# rulling, så topp og bunn kommer fra to kontrakter på ulikt nivå. Derfor hentes
+# kontrakten som er mest omsatt. Det sjekkes én gang i døgnet, og en annen tar
+# over når den har vært størst i tre økter på rad.
+#
+#   root, exchange  Yahoos navn: KC + måned + år + .NYB
+#   months          leveringsmånedene som handles aktivt
+#                   (F jan, G feb, H mars, J april, K mai, M juni,
+#                    N juli, Q aug, U sept, V okt, X nov, Z des)
+#   expires_early   måneder før leveringsmåneden handelen slutter
+#   history_days    så langt tilbake kontraktens egne barer brukes (90)
+contracts:
+  Gold: { root: GC, exchange: CMX, months: GJMQZ }
+  Silver: { root: SI, exchange: CMX, months: HKNUZ }
+  Copper: { root: HG, exchange: CMX, months: HKNUZ }
+  CrudeOil: { root: CL, exchange: NYM, months: FGHJKMNQUVXZ, expires_early: 1 }
+  Brent: { root: BZ, exchange: NYM, months: FGHJKMNQUVXZ, expires_early: 2 }
+  NaturalGas: { root: NG, exchange: NYM, months: FGHJKMNQUVXZ, expires_early: 1 }
+  SP500: { root: ES, exchange: CME, months: HMUZ }
+  Nasdaq: { root: NQ, exchange: CME, months: HMUZ }
+  Corn: { root: ZC, exchange: CBT, months: HKNUZ }
+  Wheat: { root: ZW, exchange: CBT, months: HKNUZ }
+  Soybean: { root: ZS, exchange: CBT, months: FHKNX }
+  Coffee: { root: KC, exchange: NYB, months: HKNUZ }
+  Cocoa: { root: CC, exchange: NYB, months: HKNUZ }
+  Sugar: { root: SB, exchange: NYB, months: HKNV }
+  # CT=F har manglet de fleste timene siden januar 2026, så her brukes mer av
+  # kontraktens egen historikk.
+  Cotton: { root: CT, exchange: NYB, months: HKNZ, history_days: 300 }

@@ -67,6 +67,40 @@ CREATE TABLE IF NOT EXISTS {TABLE_PRICES} (
   `INSERT OR REPLACE` uten egen index-opprettelse.
 """
 
+TABLE_PRICES_HOURLY = "prices_hourly"
+"""Timebarer. Egen tabell, ikke `tf='H1'` i `prices`: ferskhetssjekken leser
+`MAX(ts)` over hele `prices`, så ferske timebarer der ville skjult at
+hentingen av dagsbarer har stoppet."""
+
+DDL_PRICES_HOURLY = f"""
+CREATE TABLE IF NOT EXISTS {TABLE_PRICES_HOURLY} (
+    instrument TEXT    NOT NULL,
+    contract   TEXT    NOT NULL,
+    ts         TEXT    NOT NULL,
+    open       REAL,
+    high       REAL,
+    low        REAL,
+    close      REAL    NOT NULL,
+    volume     REAL,
+    PRIMARY KEY (instrument, contract, ts)
+)
+"""
+"""`contract` er tom for Yahoos løpende serie (`EURUSD=X`, `KC=F`), ellers
+enkeltkontrakten (`KCH27.NYB`). `ts` er timens start i UTC, også for timen som
+pågår. Neste henting overskriver den med den samme nøkkelen. Én dagsbar per
+handelsøkt bygges av disse radene i `bedrock.data.session_store`."""
+
+TABLE_PRICE_CONTRACTS = "price_contracts"
+"""Hvilken kontrakt som er mest omsatt nå, per instrument."""
+
+DDL_PRICE_CONTRACTS = f"""
+CREATE TABLE IF NOT EXISTS {TABLE_PRICE_CONTRACTS} (
+    instrument TEXT PRIMARY KEY,
+    contract   TEXT NOT NULL,
+    checked_on TEXT NOT NULL
+)
+"""
+
 
 # ---------------------------------------------------------------------------
 # COT Disaggregated (CFTC, 2010-present)

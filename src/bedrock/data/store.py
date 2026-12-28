@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Sequence
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
@@ -74,7 +74,9 @@ from bedrock.data.schemas import (
     DDL_NASS_GRAIN_STOCKS,
     DDL_NASS_YIELD,
     DDL_NEWS_INTEL,
+    DDL_PRICE_CONTRACTS,
     DDL_PRICES,
+    DDL_PRICES_HOURLY,
     DDL_SEISMIC_EVENTS,
     DDL_SHIPPING_INDICES,
     DDL_TREASURY_AUCTIONS,
@@ -125,7 +127,9 @@ from bedrock.data.schemas import (
     TABLE_NASS_GRAIN_STOCKS,
     TABLE_NASS_YIELD,
     TABLE_NEWS_INTEL,
+    TABLE_PRICE_CONTRACTS,
     TABLE_PRICES,
+    TABLE_PRICES_HOURLY,
     TABLE_SEISMIC_EVENTS,
     TABLE_SHIPPING_INDICES,
     TABLE_TREASURY_AUCTIONS,
@@ -180,6 +184,8 @@ class DataStore:
     def _init_schema(self) -> None:
         with self._connect() as conn:
             conn.execute(DDL_PRICES)
+            conn.execute(DDL_PRICES_HOURLY)
+            conn.execute(DDL_PRICE_CONTRACTS)
             conn.execute(DDL_COT_DISAGGREGATED)
             conn.execute(DDL_COT_LEGACY)
             conn.execute(DDL_COT_TFF)
@@ -391,29 +397,7 @@ class DataStore:
         Duplicate (instrument, tf, ts) overskrives takket være INSERT OR
         REPLACE + PK — idempotent re-run av backfill er trygt.
         """
-        if "ts" not in df.columns or "close" not in df.columns:
-            raise ValueError(
-                f"append_prices: df must have columns 'ts' and 'close'. Got: {sorted(df.columns)}"
-            )
-
-        required_cols = ["ts", "open", "high", "low", "close", "volume"]
-        prepared = df.reindex(columns=required_cols).copy()
-        # Normaliser ts til ISO-streng for SQLite TEXT-kolonne.
-        prepared["ts"] = pd.to_datetime(prepared["ts"]).dt.strftime("%Y-%m-%dT%H:%M:%S")
-
-        rows: Sequence[tuple] = [
-            (
-                instrument,
-                tf,
-                row.ts,
-                None if pd.isna(row.open) else float(row.open),
-                None if pd.isna(row.high) else float(row.high),
-                None if pd.isna(row.low) else float(row.low),
-                float(row.close),
-                None if pd.isna(row.volume) else float(row.volume),
-            )
-            for row in prepared.itertuples(index=False)
-        ]
+        rows = [(instrument, tf, *bar) for bar in self._price_rows(df)]
 
         with self._connect() as conn:
             conn.executemany(
@@ -427,6 +411,101 @@ class DataStore:
             conn.commit()
 
         return len(rows)
+
+    @staticmethod
+    def _price_rows(df: pd.DataFrame) -> list[tuple]:
+        """`(ts, open, high, low, close, volume)` per bar, klar for SQLite."""
+        if "ts" not in df.columns or "close" not in df.columns:
+            raise ValueError(
+                f"price bars must have columns 'ts' and 'close'. Got: {sorted(df.columns)}"
+            )
+
+        required_cols = ["ts", "open", "high", "low", "close", "volume"]
+        prepared = df.reindex(columns=required_cols).copy()
+        # Normaliser ts til ISO-streng for SQLite TEXT-kolonne.
+        prepared["ts"] = pd.to_datetime(prepared["ts"]).dt.strftime("%Y-%m-%dT%H:%M:%S")
+
+        return [
+            (
+                row.ts,
+                None if pd.isna(row.open) else float(row.open),
+                None if pd.isna(row.high) else float(row.high),
+                None if pd.isna(row.low) else float(row.low),
+                float(row.close),
+                None if pd.isna(row.volume) else float(row.volume),
+            )
+            for row in prepared.itertuples(index=False)
+        ]
+
+    def append_hourly_prices(self, instrument: str, df: pd.DataFrame, *, contract: str = "") -> int:
+        """Skriv timebarer til `prices_hourly`. Samme format som `append_prices`.
+
+        Uten `contract` er det Yahoos løpende serie. En bar som finnes fra før,
+        overskrives. Slik blir timen som pågikk ved forrige henting, hel ved den
+        neste.
+        """
+        rows = [(instrument, contract, *bar) for bar in self._price_rows(df)]
+        with self._connect() as conn:
+            conn.executemany(
+                f"""
+                INSERT OR REPLACE INTO {TABLE_PRICES_HOURLY}
+                    (instrument, contract, ts, open, high, low, close, volume)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+            conn.commit()
+        return len(rows)
+
+    def get_hourly_prices(self, instrument: str, *, contract: str = "") -> pd.DataFrame:
+        """Alle timebarer i serien, eldst først (tom ramme uten data).
+
+        Samme kolonner og indeks som `get_prices_ohlc`.
+        """
+        query = f"""
+            SELECT ts, open, high, low, close, volume FROM {TABLE_PRICES_HOURLY}
+            WHERE instrument = ? AND contract = ?
+            ORDER BY ts ASC
+        """
+        with self._connect() as conn:
+            df = pd.read_sql(query, conn, params=(instrument, contract))
+        df["ts"] = pd.to_datetime(df["ts"])
+        return df.set_index("ts").astype("float64")
+
+    def latest_hourly_ts(self, instrument: str, *, contract: str = "") -> datetime | None:
+        """Starten på nyeste timebar i serien (UTC), eller None uten data."""
+        with self._connect() as conn:
+            row = conn.execute(
+                f"SELECT MAX(ts) FROM {TABLE_PRICES_HOURLY} WHERE instrument = ? AND contract = ?",
+                (instrument, contract),
+            ).fetchone()
+        if row is None or row[0] is None:
+            return None
+        return datetime.fromisoformat(row[0]).replace(tzinfo=timezone.utc)
+
+    def set_price_contract(self, instrument: str, contract: str, checked_on: date) -> None:
+        """Husk hvilken kontrakt som er mest omsatt, og når det ble sjekket."""
+        with self._connect() as conn:
+            conn.execute(
+                f"INSERT OR REPLACE INTO {TABLE_PRICE_CONTRACTS} VALUES (?, ?, ?)",
+                (instrument, contract, checked_on.isoformat()),
+            )
+            conn.commit()
+
+    def forget_price_contract(self, instrument: str) -> None:
+        """Gå tilbake til Yahoos løpende serie for dette instrumentet."""
+        with self._connect() as conn:
+            conn.execute(f"DELETE FROM {TABLE_PRICE_CONTRACTS} WHERE instrument = ?", (instrument,))
+            conn.commit()
+
+    def get_price_contract(self, instrument: str) -> tuple[str, date] | None:
+        """(kontrakt, dagen den sist ble sjekket), eller None når ingen er valgt."""
+        with self._connect() as conn:
+            row = conn.execute(
+                f"SELECT contract, checked_on FROM {TABLE_PRICE_CONTRACTS} WHERE instrument = ?",
+                (instrument,),
+            ).fetchone()
+        return None if row is None else (row[0], date.fromisoformat(row[1]))
 
     def get_prices(
         self,

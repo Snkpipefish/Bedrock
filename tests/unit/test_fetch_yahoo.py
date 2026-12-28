@@ -6,6 +6,7 @@ istedenfor ekte HTTP. Dekker:
 - parse_yahoo_chart: normalfall + kanteilfeller (None-close, mangelende
   felt, tom result, error-blokk)
 - fetch_yahoo_prices: HTTP-mock + URLError-håndtering
+- timebarer: raden med siste kurs skal ikke bli en egen bar
 """
 
 from __future__ import annotations
@@ -21,8 +22,10 @@ from bedrock.fetch.yahoo import (
     YAHOO_CHART_URL,
     YahooFetchError,
     build_yahoo_url,
+    fetch_yahoo_hourly,
     fetch_yahoo_prices,
     parse_yahoo_chart,
+    place_last_quote,
 )
 
 # ---------------------------------------------------------------------
@@ -294,3 +297,73 @@ def test_fetch_to_appendable_to_store(tmp_path) -> None:
     series = store.get_prices("Gold", "D1")
     assert len(series) == 2
     assert series.iloc[0] == 1100.0
+
+
+# ---------------------------------------------------------------------
+# Timebarer
+# ---------------------------------------------------------------------
+
+
+def _hourly(*rows: tuple[str, float]) -> pd.DataFrame:
+    df = pd.DataFrame(rows, columns=["ts", "close"])
+    df["ts"] = pd.to_datetime(df["ts"], utc=True, format="ISO8601")
+    for column in ("open", "high", "low"):
+        df[column] = df["close"]
+    df["volume"] = 0.0
+    return df
+
+
+def test_quote_row_after_the_last_bar_is_dropped() -> None:
+    bars = _hourly(
+        ("2026-12-28 18:00", 1.0), ("2026-12-28 19:00", 2.0), ("2026-12-28 19:56:18", 3.0)
+    )
+
+    assert place_last_quote(bars)["close"].tolist() == [1.0, 2.0]
+
+
+def test_quote_row_on_the_hour_does_not_replace_the_bar() -> None:
+    bars = _hourly(("2026-12-28 19:00", 2.0), ("2026-12-28 19:00", 3.0))
+
+    assert place_last_quote(bars)["close"].tolist() == [2.0]
+
+
+def test_bars_on_the_half_hour_are_kept_but_not_a_quote() -> None:
+    """På halve handelsdager begynner barene på halv time. Er siste handel
+    akkurat da, ser kursen ut som en bar uten utslag og volum."""
+    bars = _hourly(("2026-12-24 16:30", 1.0), ("2026-12-24 17:30", 2.0), ("2026-12-24 18:14:59", 3))
+    bars.loc[0, "high"] = 1.1
+    bars.loc[1, "volume"] = 5.0
+    assert place_last_quote(bars)["close"].tolist() == [1.0, 2.0]
+
+    bars = _hourly(("2026-12-28 19:00", 1.0), ("2026-12-28 19:30", 2.0))
+    assert place_last_quote(bars)["close"].tolist() == [1.0]
+
+
+def test_quote_without_a_bar_becomes_the_bar_of_its_hour() -> None:
+    """Natta etter Thanksgiving: barene mangler i nesten et døgn, men kursen
+    følger markedet."""
+    bars = _hourly(("2026-11-26 04:00", 42.08), ("2026-11-27 03:30:12", 43.85))
+
+    placed = place_last_quote(bars)
+
+    assert placed["close"].tolist() == [42.08, 43.85]
+    assert placed["ts"].iloc[-1] == pd.Timestamp("2026-11-27 03:00", tz="UTC")
+
+
+def test_place_last_quote_empty_frame() -> None:
+    assert place_last_quote(_hourly()).empty
+
+
+def test_fetch_hourly_asks_for_60m_and_drops_the_quote_row() -> None:
+    stamps = [
+        int(datetime(2026, 12, 28, 19, 0, 0, tzinfo=timezone.utc).timestamp()),
+        int(datetime(2026, 12, 28, 19, 56, 18, tzinfo=timezone.utc).timestamp()),
+    ]
+    payload = json.dumps(_yahoo_response(stamps, closes=[1.0, 2.0])).encode()
+
+    with patch("bedrock.fetch.yahoo.urllib.request.urlopen") as urlopen:
+        urlopen.return_value.__enter__.return_value.read.return_value = payload
+        bars = fetch_yahoo_hourly("GC=F", date(2026, 12, 25), date(2026, 12, 28))
+
+    assert "interval=60m" in urlopen.call_args.args[0].full_url
+    assert bars["close"].tolist() == [1.0]
