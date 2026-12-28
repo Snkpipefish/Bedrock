@@ -29,6 +29,12 @@
 # bedrock-signals-all.service (03:30) går via dette skriptet og dermed under
 # låsen. Ett hull står igjen: skrives feeden for hånd mens signals-all her
 # regner (30–60 s), og den så overskrives, fanges den ikke.
+#
+# Skyggefeed: når den ekte feeden er ferdig, lages den samme feeden med andre
+# dagsbarer ved siden av (scripts/shadow_bot_feed.py, config/price_bars.yaml).
+# Boten leser den aldri. Den kjøres sist, etter at låsen er sluppet, med egen
+# lås, lav prioritet og tidsgrense. Slik kan den verken felle eller forsinke en
+# regenerering av den ekte.
 set -euo pipefail
 
 LOCK="/tmp/bedrock-signals-bot-regen.lock"
@@ -36,11 +42,15 @@ DIRTY="/tmp/bedrock-signals-bot-regen.dirty"
 COALESCE_SECONDS=5
 ARCHIVE_TIMEOUT_SECONDS=10
 ARCHIVE_KILL_AFTER_SECONDS=2
+SHADOW_LOCK="/tmp/bedrock-shadow-bot-feed.lock"
+SHADOW_TIMEOUT_SECONDS=300
+SHADOW_KILL_AFTER_SECONDS=5
 
 REPO="/home/pc/bedrock"
 BEDROCK_BIN="$REPO/.venv/bin/bedrock"
 PYTHON_BIN="$REPO/.venv/bin/python"
 ARCHIVE_SCRIPT="$REPO/scripts/archive_bot_feed.py"
+SHADOW_SCRIPT="$REPO/scripts/shadow_bot_feed.py"
 OUTPUT="data/signals_bot.json"
 
 # Kalles som `archive_feed || true` etter signals-all og som
@@ -56,6 +66,20 @@ archive_feed() {
         "$PYTHON_BIN" "$ARCHIVE_SCRIPT" --source "$OUTPUT" "$@" 2>&1) || rc=$?
     if [[ "$rc" -ne 0 ]]; then
         out="[signals_bot_regen] arkivering av feeden${stage} feilet (exit $rc, ignorert): ${out##*$'\n'}"
+    fi
+    if [[ -n "$out" ]]; then
+        printf '%s\n' "$out"
+    fi
+}
+
+# Høyst én logglinje: skriptets siste, eller siste linje av det som gikk galt.
+shadow_feed() {
+    local out rc=0
+    out=$(nice -n 10 timeout -k "$SHADOW_KILL_AFTER_SECONDS" "$SHADOW_TIMEOUT_SECONDS" \
+        "$PYTHON_BIN" "$SHADOW_SCRIPT" 2>&1) || rc=$?
+    out="${out##*$'\n'}"
+    if [[ "$rc" -ne 0 ]]; then
+        out="[signals_bot_regen] skyggefeeden feilet (exit $rc, ignorert): $out"
     fi
     if [[ -n "$out" ]]; then
         printf '%s\n' "$out"
@@ -78,3 +102,8 @@ while [[ -f "$DIRTY" ]]; do
     "$BEDROCK_BIN" signals-all --bot-only --output "$OUTPUT"
     archive_feed || true
 done
+
+exec 9>&-
+if exec 8>"$SHADOW_LOCK" && flock -n 8; then
+    shadow_feed || true
+fi

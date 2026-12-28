@@ -9,6 +9,8 @@ Dekker:
 - --before-regen: kallet rett før signals-all, som fanger en feed skrevet av
   andre enn regen-skriptet før den overskrives, og ellers er stille
 - selve kroken i signals_bot_regen.sh, kjørt i en sandkasse med stub-bedrock
+- skyggefeeden som lages til slutt i samme skript: den kan verken felle,
+  forsinke eller endre den ekte
 """
 
 from __future__ import annotations
@@ -460,9 +462,10 @@ def test_main_before_regen_failure_returns_zero_with_one_log_line(
 # ---------------------------------------------------------------------
 # Kroken i scripts/signals_bot_regen.sh
 #
-# Kjører en kopi av det ekte skriptet der REPO, LOCK og DIRTY peker inn i
-# tmp_path og `bedrock` er en stub. Den ekte regenereringen, låsen i /tmp
-# og data/ røres aldri.
+# Kjører en kopi av det ekte skriptet der REPO, låsene og DIRTY peker inn i
+# tmp_path og `bedrock` er en stub. Skyggeskriptet er en tom fil til testen
+# legger inn noe annet. Den ekte regenereringen, låsene i /tmp og data/ røres
+# aldri.
 # ---------------------------------------------------------------------
 
 _REGEN_SCRIPT = _SCRIPT_PATH.with_name("signals_bot_regen.sh")
@@ -478,7 +481,10 @@ else
     printf '[{"instrument": "Coffee"}]\\n' > "$repo/data/signals_bot.json"
 fi
 """
-_STUB_HANGING_PYTHON = "#!/usr/bin/env bash\nexec sleep 30\n"
+_STUB_HANGING_ARCHIVER = """#!/usr/bin/env bash
+[[ "$1" == *archive_bot_feed.py ]] && exec sleep 30
+exit 0
+"""
 
 requires_shell_tools = pytest.mark.skipif(
     any(shutil.which(tool) is None for tool in ("bash", "flock", "timeout")),
@@ -491,13 +497,16 @@ def _write_executable(path: Path, text: str) -> None:
     path.chmod(0o755)
 
 
-def _make_regen_sandbox(tmp_path: Path, archive_timeout: str | None = None) -> tuple[Path, Path]:
+def _make_regen_sandbox(
+    tmp_path: Path, archive_timeout: str | None = None, shadow_timeout: str | None = None
+) -> tuple[Path, Path]:
     """Returnerer (skript, repo) for en sandkasse-kopi av signals_bot_regen.sh."""
     repo = tmp_path / "repo"
     (repo / ".venv" / "bin").mkdir(parents=True)
     (repo / "scripts").mkdir()
     (repo / "data").mkdir()
     shutil.copy(_SCRIPT_PATH, repo / "scripts" / "archive_bot_feed.py")
+    (repo / "scripts" / "shadow_bot_feed.py").touch()
     _write_executable(repo / ".venv" / "bin" / "bedrock", _STUB_BEDROCK)
     _write_executable(
         repo / ".venv" / "bin" / "python", f'#!/usr/bin/env bash\nexec "{sys.executable}" "$@"\n'
@@ -507,10 +516,13 @@ def _make_regen_sandbox(tmp_path: Path, archive_timeout: str | None = None) -> t
         "REPO": f'"{repo}"',
         "LOCK": f'"{tmp_path}/regen.lock"',
         "DIRTY": f'"{tmp_path}/regen.dirty"',
+        "SHADOW_LOCK": f'"{tmp_path}/shadow.lock"',
         "COALESCE_SECONDS": "0",
     }
     if archive_timeout is not None:
         swaps["ARCHIVE_TIMEOUT_SECONDS"] = archive_timeout
+    if shadow_timeout is not None:
+        swaps["SHADOW_TIMEOUT_SECONDS"] = shadow_timeout
     text = _REGEN_SCRIPT.read_text()
     for variable, value in swaps.items():
         line = f"{variable}={value}"
@@ -518,7 +530,7 @@ def _make_regen_sandbox(tmp_path: Path, archive_timeout: str | None = None) -> t
         assert count == 1, f"fant ikke nøyaktig én linje {variable}=... i signals_bot_regen.sh"
     # Sikring: kopien skal ikke kunne røre den ekte regenereringen.
     assert "/home/pc/bedrock" not in text
-    assert "/tmp/bedrock-signals-bot-regen" not in text
+    assert "/tmp/bedrock-" not in text
 
     script = tmp_path / "regen.sh"
     _write_executable(script, text)
@@ -634,7 +646,7 @@ def test_regen_hook_missing_archive_script_swallowed_with_one_log_line_per_call(
 @requires_shell_tools
 def test_regen_hook_hanging_archiver_cut_off_by_timeout(tmp_path: Path) -> None:
     script, repo = _make_regen_sandbox(tmp_path, archive_timeout="0.3")
-    _write_executable(repo / ".venv" / "bin" / "python", _STUB_HANGING_PYTHON)
+    _write_executable(repo / ".venv" / "bin" / "python", _STUB_HANGING_ARCHIVER)
 
     started = time.monotonic()
     result = _run_regen(script)
@@ -658,3 +670,126 @@ def test_regen_hook_failed_signals_all_still_fails_without_archiving(tmp_path: P
 
     assert result.returncode != 0
     assert not (repo / "data" / "_meta").exists()
+
+
+# ---------------------------------------------------------------------
+# Skyggefeeden til slutt i signals_bot_regen.sh
+# ---------------------------------------------------------------------
+
+
+def _write_shadow_script(repo: Path, body: str) -> None:
+    (repo / "scripts" / "shadow_bot_feed.py").write_text(body)
+
+
+@requires_shell_tools
+def test_shadow_runs_after_the_real_feed_is_archived(tmp_path: Path) -> None:
+    script, repo = _make_regen_sandbox(tmp_path)
+    _write_shadow_script(
+        repo,
+        f"""
+import pathlib
+data = pathlib.Path({str(repo / "data")!r})
+print("støy fra motoren")
+print("skygge:", (data / "signals_bot.json").exists(), len(list((data / "_meta" / "feed_archive").iterdir())))
+""",
+    )
+
+    result = _run_regen(script)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[1:] == ["skygge: True 1"]  # bare siste linje
+
+
+@requires_shell_tools
+def test_shadow_does_not_hold_the_lock_of_the_real_feed(tmp_path: Path) -> None:
+    """En ny regen skal kunne lage den ekte feeden mens skyggen regner."""
+    script, repo = _make_regen_sandbox(tmp_path)
+    started, finish = tmp_path / "skygge_i_gang", tmp_path / "skygge_ferdig"
+    _write_shadow_script(
+        repo,
+        f"""
+import pathlib, time
+pathlib.Path({str(started)!r}).touch()
+for _ in range(400):
+    if pathlib.Path({str(finish)!r}).exists():
+        break
+    time.sleep(0.05)
+""",
+    )
+
+    first = subprocess.Popen([str(script)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(400):
+            if started.exists():
+                break
+            time.sleep(0.05)
+        assert started.exists()
+        _write_feed(repo / "next_feed", FEED_V2, FEED_WRITTEN)
+        second = _run_regen(script)
+        assert first.poll() is None  # skyggen regner fortsatt
+    finally:
+        finish.touch()
+        first.wait(timeout=30)
+
+    assert second.returncode == 0, second.stderr
+    assert (repo / "data" / "signals_bot.json").read_bytes() == FEED_V2
+
+
+@requires_shell_tools
+@pytest.mark.parametrize(
+    ("body", "timeout", "expected"),
+    [
+        ("raise RuntimeError('ingen kurs')", None, "(exit 1, ignorert): RuntimeError: ingen kurs"),
+        ("import time; time.sleep(30)", "0.5", "(exit 124, ignorert):"),
+    ],
+    ids=["feiler", "henger"],
+)
+def test_shadow_failure_is_one_line_and_does_not_fail_the_regen(
+    tmp_path: Path, body: str, timeout: str | None, expected: str
+) -> None:
+    script, repo = _make_regen_sandbox(tmp_path, shadow_timeout=timeout)
+    _write_shadow_script(repo, body)
+
+    started = time.monotonic()
+    result = _run_regen(script)
+
+    assert result.returncode == 0
+    assert (repo / "data" / "signals_bot.json").exists()
+    lines = result.stdout.splitlines()
+    assert len(lines) == 2  # arkivlinja og denne
+    assert lines[1].startswith("[signals_bot_regen] skyggefeeden feilet")
+    assert expected in lines[1]
+    assert time.monotonic() - started < 15
+
+
+@requires_shell_tools
+def test_regen_does_not_fail_when_the_shadow_lock_cannot_be_opened(tmp_path: Path) -> None:
+    script, repo = _make_regen_sandbox(tmp_path)
+    (tmp_path / "shadow.lock").mkdir()  # kan ikke åpnes for skriving
+    _write_shadow_script(repo, "print('skygge')")
+
+    result = _run_regen(script)
+
+    assert result.returncode == 0
+    assert (repo / "data" / "signals_bot.json").exists()
+    assert "skygge" not in result.stdout.split()
+
+
+@requires_shell_tools
+def test_shadow_yields_to_everything_else(tmp_path: Path) -> None:
+    """Motoren og Yahoo-hentingen skal ikke ta prosessortid fra boten."""
+    script, repo = _make_regen_sandbox(tmp_path)
+    _write_shadow_script(repo, "import os; print('nice', os.nice(0))")
+
+    assert _run_regen(script).stdout.splitlines()[-1] == f"nice {min(os.nice(0) + 10, 19)}"
+
+
+@requires_shell_tools
+def test_no_shadow_when_the_real_feed_failed(tmp_path: Path) -> None:
+    script, repo = _make_regen_sandbox(tmp_path)
+    (repo / "fail").touch()
+    marker = tmp_path / "skygge_kjørte"
+    _write_shadow_script(repo, f"import pathlib; pathlib.Path({str(marker)!r}).touch()")
+
+    assert _run_regen(script).returncode != 0
+    assert not marker.exists()
