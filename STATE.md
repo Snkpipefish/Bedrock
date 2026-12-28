@@ -2,11 +2,45 @@
 
 ## Session log (most recent first)
 
+### 2026-12-28 — boten startet på nytt: vakten mot gammel bunn er i drift
+
+**Hva:** Operatør godkjente omstarten («Start på nytt»). Boten kjører nå
+`c722702`. Eneste nye bot-kode siden forrige omstart er `2cfe21c`.
+
+**Omstart 14:51:44** (åpent marked, ingen SCALP åpen): [KLAR] 14:51:50, fire
+posisjoner tatt over 14:52:10 med stoppene megleren har: EURUSD 1,07776,
+USDJPY 159,838, GOLD 3758,18 og SILVER 42,891. Overtakelsen endret ingen
+stopp og rørte ikke handelsloggen. Dagens tap (2 348,52 NOK) ble lest inn
+igjen. Konto 437 350,80 NOK. Ingen WARNING/ERROR etter oppstart.
+
+**Første runde med ny kode:** candlen som lukket kl. 15:00, gikk uten
+`[SL-VAKT]`, `[SL-BREACH]` eller feil. Første faste avstemming kom 15:06:51,
+med fire posisjoner og uten avvik. Handelsloggen var fortsatt byte-lik.
+
+**Siden forrige innlegg:**
+- PC-en sov med lokket igjen 04:37–14:39. Imens ble US100 SWING #17809583
+  stoppet ut hos megleren kl. 08:17: −2 348,52 NOK, ca. −1,05R. Boten førte
+  handelen inn med ekte tall da PC-en våknet (`[LOST-CLOSE]`).
+- Megleren hevet i samme tidsrom stoppen på USDJPY fra 159,216 til 159,838.
+  Boten meldte avviket kl. 14:40 og bruker meglerens stopp etter omstarten.
+- Boten åpnet SILVER SWING salg #17813344 kl. 14:44:59, før omstarten.
+- Helsesjekken sto RØD. Den kjørte i samme sekund som PC-en våknet, før
+  innhentingen var ferdig kl. 14:40:33. En ny kjøring kl. 14:54 ga OK.
+  Rapportfila for i dag viser fortsatt rødt.
+
+**Se etter:** `[SL-VAKT]`. Ellers som før: ved neste T1-salg `[T1-STOPP] …
+megler har stoppen` og `[TRAIL] … (avstand X, ønsket Y)`, første fredag
+kveld med åpent marked (ca. 8. jan), token-utløp ca. 11. jan kl. 10:53 og
+første `[ORPHAN-CLOSE]`.
+
+**Neste:** trinn 3 (krever ja). Åpent fra 21. des: restart av
+`bedrock-server` (sudo).
+
 ### 2026-12-27 (e) — vakten selger ikke lenger et kjøp på en gammel bunn
 
 **Hva:** Operatør godkjente («Rett hullet»). Hull 5 fra innlegget
-2026-12-27 (c) er lukket i `2cfe21c`. Rettingen er på main, men boten får
-den først ved neste omstart, og det krever et nytt ja.
+2026-12-27 (c) er lukket i `2cfe21c`. Rettingen er på main, og boten fikk
+den ved omstarten 28. des kl. 14:51 (se over).
 
 **Feilen:** live-candles har close = low, og megleren trailer stoppen opp
 etter kursen. Svingte en candle mer enn trail-avstanden, sto stoppen over
@@ -76,8 +110,8 @@ skal. Den første kom 18:08:38, med fire posisjoner.
 **Se etter** (når boten har fått rettingen): `[SL-VAKT]` i loggen. Ellers
 som i (d).
 
-**Neste:** omstart av boten (krever ja), så trinn 3. Åpent fra 21. des:
-restart av `bedrock-server` (sudo).
+**Neste:** omstart av boten (gjort, se over), så trinn 3. Åpent fra 21.
+des: restart av `bedrock-server` (sudo).
 
 ### 2026-12-27 (d) — boten startet på nytt: trail-rettingene er i drift
 
@@ -1732,13 +1766,13 @@ Verifikasjon: pyright 0/0, ruff clean, **pytest 2929/2929 grønt** (5 min).
   90 % [−0,18, +0,30]; dagens regler (fra 9. nov) +2,95R på 23,
   90 % [−0,42, +0,75].
   Loggen stemmer med kontoen på øret fra 9. nov. Risiko per handel
-  0,5 / 0,25 / 0,125 % (`36d9b30`).
-- **Bot (2026-12-27):** trinn 1 og 2 i tiltakslista, de tre
-  T1-rettingene (`ead29ed`, `a2caa9a`, `3be6a4c`) og de tre
-  trail-rettingene (`ee1768e`, `8a3ecf7`, `6ad030c`) er i drift. Boten
-  kjører `5a485db` (startet 27. des 17:53:32). **Ikke i drift før neste
-  omstart:** `2cfe21c`, vakten som ikke lenger selger et kjøp på en gammel
-  bunn. Skjermvarsel når boten ikke
+  0,5 / 0,25 / 0,125 % (`36d9b30`). Etter dette er én handel lukket: US100
+  28. des, ca. −1,05R, konto 437 350,80 NOK.
+- **Bot (2026-12-28):** trinn 1 og 2 i tiltakslista, de tre
+  T1-rettingene (`ead29ed`, `a2caa9a`, `3be6a4c`), de tre
+  trail-rettingene (`ee1768e`, `8a3ecf7`, `6ad030c`) og vakten mot gammel
+  bunn (`2cfe21c`) er i drift. Boten kjører `c722702` (startet 28. des
+  14:51:44). Skjermvarsel når boten ikke
   avstemmer (`bedrock-bot-watch.timer`) eller blir liggende død (`OnFailure`),
   nattlig kopi av handelsloggen til `~/bedrock-backup`, feed-arkiv i
   `data/_meta/feed_archive/`. Neste token-utløp ca. 11. jan 2027 kl. 10:53
@@ -2325,11 +2359,6 @@ ferdig og 12.6-rebalansering er gjort.
   `git status` før retry; aldri `git add -u`.
 
 ## Open questions to user
-
-### Session 2026-12-27 (e) — vakten mot gammel bunn
-
-- **Starte boten på nytt med `2cfe21c`?** Rettingen virker først da. Best i
-  stengt marked, eller minst to minutter etter et kvarter, uten åpen SCALP.
 
 ### Session 2026-12-22 — trinn 1
 
