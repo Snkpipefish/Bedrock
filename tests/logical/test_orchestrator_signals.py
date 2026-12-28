@@ -17,10 +17,11 @@ import pytest
 
 # Side-effekt: registrer drivere
 import bedrock.engine.drivers  # noqa: F401
+from bedrock.data.session_bars import SessionRule
 from bedrock.data.store import DataStore
 from bedrock.orchestrator import generate_signals
 from bedrock.orchestrator.score import OrchestratorError
-from bedrock.setups.generator import Direction, Horizon, SetupConfig
+from bedrock.setups.generator import Direction, Horizon, SetupConfig, compute_atr
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -668,3 +669,50 @@ def test_generate_signals_insufficient_prices_errors(
             instruments_dir=instruments_dir,
             defaults_dir=minimal_defaults,
         )
+
+
+# ---------------------------------------------------------------------------
+# Økta som pågår
+# ---------------------------------------------------------------------------
+
+
+def test_session_in_progress_does_not_count_in_the_atr(
+    tmp_path: Path, minimal_defaults: Path, instruments_dir: Path
+) -> None:
+    """Én bar per handelsøkt: den som pågår har knapt rukket å bevege seg. Med
+    den i ATR ble stoppene for korte de første timene av hver økt."""
+    _write_gold(instruments_dir)
+    store = DataStore(tmp_path / "bedrock.db")
+    close = _wavy_series(300)
+    bars = pd.DataFrame(
+        {
+            "ts": pd.date_range(end="2026-12-22", periods=len(close), freq="D"),
+            "open": close,
+            "high": close + 5.0,
+            "low": close - 5.0,
+            "close": close,
+        }
+    )
+    started = pd.DataFrame({"ts": [pd.Timestamp("2026-12-23")]})
+    started[["open", "high", "low", "close"]] = close[-1]
+    store.append_prices("Gold", "D1", pd.concat([bars, started]))
+
+    def atr(session_rule: SessionRule | None, day: int = 23, hour: int = 9) -> float:
+        result = generate_signals(
+            "Gold",
+            store,
+            horizons=[Horizon.SWING],
+            instruments_dir=instruments_dir,
+            defaults_dir=minimal_defaults,
+            write_snapshot=False,
+            now=datetime(2026, 12, day, hour, tzinfo=timezone.utc),
+            session_rule=session_rule,
+        )
+        return next(e.setup.setup.atr for e in result.entries if e.setup is not None)
+
+    finished = compute_atr(bars.set_index("ts"))
+    assert atr(SessionRule()) == pytest.approx(finished)
+    assert atr(None) < finished
+    # Kl. 22 UTC er økta ferdig, og da teller den med en gang.
+    assert atr(SessionRule(), hour=21) == pytest.approx(finished)
+    assert atr(SessionRule(), hour=22) == pytest.approx(atr(None))

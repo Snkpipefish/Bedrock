@@ -32,6 +32,7 @@ from bedrock.config.instruments import (
     InstrumentConfig,
     load_instrument_config,
 )
+from bedrock.data.session_bars import SessionRule, finished_sessions
 from bedrock.engine.engine import AgriRules, Engine, FamilyResult, FinancialRules, GroupResult
 from bedrock.orchestrator.score import (
     DEFAULT_INSTRUMENTS_DIR,
@@ -210,6 +211,7 @@ def generate_signals(
     hysteresis_config: HysteresisConfig | None = None,
     engine: Engine | None = None,
     write_snapshot: bool = True,
+    session_rule: SessionRule | None = None,
 ) -> OrchestratorResult:
     """Full signal-generering: score + setup + hysterese.
 
@@ -226,6 +228,8 @@ def generate_signals(
     - `setup_config`: eksplisitt caller-param vinner; ellers `setup:`-
       blokken fra instrument-YAML (`cfg.setup`); ellers `SetupConfig()`-
       defaults.
+    - `session_rule`: settes når `store` gir én bar per handelsøkt. Da regnes
+      ATR uten økta som pågår. Nåpris og nivåer bruker den fortsatt.
 
     Returnerer `OrchestratorResult` med én `SignalEntry` per (direction,
     horizon)-kombinasjon, uavhengig av om setup faktisk ble bygget.
@@ -251,7 +255,7 @@ def generate_signals(
             f"Ikke nok prisdata for {cfg.instrument.id} ({len(ohlc)} barer, behov ≥ 2)."
         )
     current_price = float(ohlc["close"].iloc[-1])
-    atr = compute_atr(ohlc)
+    atr = compute_atr(finished_sessions(ohlc, run_ts, session_rule) if session_rule else ohlc)
     # Caller-param vinner; ellers instrument-YAML (round_number_step).
     # None begge steder = ingen round-number-nivåer.
     effective_rn_step = (

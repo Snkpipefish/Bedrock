@@ -12,10 +12,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
+import pytest
 from click.testing import CliRunner, Result
 
 from bedrock.cli.signals_all import _discover_instrument_ids, signals_all_cmd
+from bedrock.data.session_bars import SessionRule
 
 # ---------------------------------------------------------------------------
 # _discover_instrument_ids
@@ -56,8 +59,6 @@ def test_discover_returns_empty_for_empty_dir(tmp_path: Path) -> None:
 
 def test_signals_all_writes_output(tmp_path: Path) -> None:
     """End-to-end: kjør mot real prosjekt-DB + config-dir, sjekk JSON."""
-    import pytest
-
     if not Path("data/bedrock.db").exists():
         pytest.skip("data/bedrock.db not backfilled — run `bedrock backfill ...` first")
 
@@ -412,3 +413,50 @@ def test_signals_all_split_writes_sidecar_per_output(tmp_path: Path, monkeypatch
     assert agri_sidecar["n_entries"] == 0
     assert fin_sidecar["run_ts"] == agri_sidecar["run_ts"]
     assert fin_sidecar["n_instruments_ok"] == agri_sidecar["n_instruments_ok"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Hvilke dagsbarer motoren regner på (--d1-bars)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [([], "DataStore"), (["--d1-bars", "sessions"], "SessionBarStore")],
+)
+def test_signals_all_picks_the_bar_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: list[str], expected: str
+) -> None:
+    import bedrock.cli.signals_all as mod
+    from bedrock.data.store import DataStore
+
+    instruments_dir = tmp_path / "instruments"
+    instruments_dir.mkdir()
+    (instruments_dir / "gold.yaml").write_text("instrument: {id: Gold}")
+    db = tmp_path / "bedrock.db"
+    DataStore(db)
+    seen: list[tuple[str, SessionRule | None, bool]] = []
+
+    def fake_generate(instrument: str, store: object, **kwargs: Any) -> object:
+        same_clock = getattr(store, "_now", kwargs["now"]) == kwargs["now"]
+        seen.append((type(store).__name__, kwargs["session_rule"], same_clock))
+        return _mocked_generate_result(instrument)
+
+    monkeypatch.setattr(mod, "generate_signals", fake_generate)
+    monkeypatch.setattr(mod, "_read_asset_class", lambda _p: "metals")
+    config = tmp_path / "price_bars.yaml"
+    args = ["--instruments-dir", str(instruments_dir), "--db", str(db), "--no-split"]
+    args += ["--output", str(tmp_path / "ut.json"), "--price-bars", str(config), *extra]
+
+    config.write_text("session: {roll_hour: 18}")
+    result = CliRunner().invoke(signals_all_cmd, args)
+
+    assert result.exit_code == 0, result.output
+    # Økta som pågår skal ut av ATR nettopp når barene er økter.
+    rule = SessionRule(roll_hour=18) if expected == "SessionBarStore" else None
+    assert seen == [(expected, rule, True)]
+
+    # En feil i innstillingene for øktbarene skal ikke stoppe den ekte feeden.
+    config.write_text("session: {roll_huor: 18}")
+    result = CliRunner().invoke(signals_all_cmd, args)
+    assert (result.exit_code == 0) == (expected == "DataStore")

@@ -36,6 +36,8 @@ from bedrock.cli._instrument_lookup import (
     DEFAULT_DEFAULTS_DIR,
     DEFAULT_INSTRUMENTS_DIR,
 )
+from bedrock.config.price_bars import DEFAULT_PRICE_BARS_PATH, load_price_bars_config
+from bedrock.data.session_store import SessionBarStore
 from bedrock.data.store import DataStore
 from bedrock.orchestrator import generate_signals
 from bedrock.orchestrator.score import OrchestratorError
@@ -384,6 +386,23 @@ def _discover_instrument_ids(instruments_dir: Path) -> list[str]:
     "engine kjører fortsatt full beregning per instrument, kun "
     "skriving filtreres.",
 )
+@click.option(
+    "--d1-bars",
+    "d1_bars",
+    default="rows",
+    show_default=True,
+    type=click.Choice(["rows", "sessions"]),
+    help="Dagsbarene motoren regner på: rows = radene i `prices`, sessions = én "
+    "bar per handelsøkt, bygget av timebarer.",
+)
+@click.option(
+    "--price-bars",
+    "price_bars_path",
+    default=DEFAULT_PRICE_BARS_PATH,
+    show_default=True,
+    type=click.Path(path_type=Path),
+    help="YAML som sier når en handelsøkt begynner. Leses bare med --d1-bars sessions.",
+)
 def signals_all_cmd(
     db_path: Path,
     instruments_dir: Path,
@@ -396,6 +415,8 @@ def signals_all_cmd(
     agri_output_path: Path,
     split_assets: bool,
     horizons_filter: tuple[str, ...],
+    d1_bars: str,
+    price_bars_path: Path,
 ) -> None:
     """Regenerer signals.json for alle instrumenter i ``instruments_dir``.
 
@@ -432,8 +453,12 @@ def signals_all_cmd(
     skip_lower = {s.lower() for s in skip_instruments}
     instruments = [i for i in instruments if i.lower() not in skip_lower]
 
-    store = DataStore(db_path)
     now = datetime.now(timezone.utc)
+    session_rule = None
+    store = DataStore(db_path)
+    if d1_bars == "sessions":
+        session_rule = load_price_bars_config(price_bars_path).session
+        store = SessionBarStore(db_path, session_rule, now)
     all_entries: list[dict] = []
     failures: list[tuple[str, str]] = []
 
@@ -447,6 +472,7 @@ def signals_all_cmd(
                 snapshot_path=None,
                 write_snapshot=False,
                 now=now,
+                session_rule=session_rule,
             )
             # Bot-only: transformer instrument-id til bot-navn
             bot_name: str | None = None
