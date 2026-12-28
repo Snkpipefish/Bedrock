@@ -2,6 +2,132 @@
 
 ## Session log (most recent first)
 
+### 2026-12-29 — trinn 3 i skygge: riktige candler i boten, én dagsbar per økt
+
+**Hva:** Operatør sa ja («Start trinn 3»). Begge rettingene er skrevet,
+testet og på main, men styrer ingen handler. De går ved siden av i en til to
+uker. Da avgjøres byttet, og etter det 3c (stopp-multipler og grade-krav).
+
+**3a Boten** (`9aecb12`). Meglerens prismeldinger mangler sluttkursen på
+candlen, og boten har brukt low. `startup_only.candles` i `bot.yaml`:
+- `close: low` (nå) eller `bid` (siste bid før neste candle, riktig). Med
+  `bid` følger to ting med: indikatorene har med candlen som nettopp lukket,
+  og vakten for en stopp megleren mangler, ser på hver kurs (bid for kjøp,
+  ask for salg). Med riktig close alene ville vakten sett det senere enn før
+  for kjøp.
+- `shadow: true`: de riktige candlene skrives til `data/bot/candles/`, og
+  loggen sier hva boten ville gjort (`[BEKREFT-SKYGGE]`, `[STOPP-KURS]`,
+  `[STOPP-SKYGGE]`). Rundt 13 MB i uka, og ingenting rydder i mappa.
+- BUY får ingen egen regel. Kravet, 2 av 3 poeng, er likt for begge.
+- T1 for et salg dømmes fortsatt på bid. På ask ville megleren alltid tatt
+  hele målet først, og da forsvinner halvsalg, break-even og trail for salg.
+  Det er en egen beslutning.
+- Boten henter en uke med 15-minutterscandler ved innlogging (før 12,5
+  timer), bare til den nye banen, og ber megleren om tidsstempel på kursene.
+- **Starter først ved neste omstart av boten.**
+
+**3b Dagsbarene** (`c1453ee`, `cc715c9`, `1042dec`). `prices` har ofte mange
+rader per dag (hele mandagen for valuta, hver natt for futures), så ATR og
+nivåer regnes på få døgn. Yahoos timebarer lagres nå i
+`prices_hourly`, og én bar per handelsøkt (kl. 17–17 New York) bygges av dem.
+For råvarer og indekser hentes kontrakten som er mest omsatt, for Yahoos
+`=F`-serier blander to kontrakter rundt hver rulling. En annen kontrakt tar
+over når den har vært størst i tre økter på rad. Rett etter timehentingen av
+priser, når den ekte feeden er ferdig, lages en skyggefeed i
+`data/_meta/shadow_feed/`. Den ekte feeden leser ikke
+`config/price_bars.yaml`. Skyggen slås av med `shadow: false` der.
+
+**Målt, og regnet på nytt av uavhengige kontrollører:**
+
+| | nå | riktig |
+|---|---|---|
+| Kjøp som fikk poenget for avvisning (siden 9. nov) | 0 av 126 | likt med salg |
+| ATR i boten, 1 time / 15 min | 1,06 / 1,10–1,16 × ekte | 1,00 |
+| Dags-ATR i feeden, median 22.–28. des | 0,59 × ekte | 1,00 |
+| Salg der megleren mangler stoppen: lukket av boten | 72 %, etter 36 candler | alle, etter 1 |
+
+Med riktige dagsbarer blir stoppene ca. 1,5 ganger videre (SCALP 1,7–1,9),
+det kommer omtrent like mange setups, men 4 av 10 er andre enn i dag.
+
+**Ingen påvist gevinst.** Virkningen per handel er nær null for 3a og kan
+ikke skilles fra null for 3b. Skyggen kan vise at mekanikken er riktig. For å
+måle 0,02R trengs rundt 4 400 forsøk.
+
+**Gjennomgang:** ti uavhengige kontrollører i fire runder. Ett funn måtte
+rettes før start: skyggen så på klokkeslettet i prisraden, og det står stille
+store deler av tirsdag til fredag. Bare 10 av 182 timehentinger på dagtid
+ville gitt en skygge. Nå ser den på om kursene er nye (190 av 193 i en
+avspilling av to uker). Resten er rettet eller notert under. 4 522 tester
+grønne, og 146 av 147 plantede feil avslørt (den siste gir samme resultat).
+Dagens bot og den nye ga samme utfall i 1 657 tilfeldige forløp.
+
+**I drift:** tatt i bruk 29. des kl. 00:01. Første skyggefeed kom kl. 00:04
+med timebarer for 16 av 16 instrumenter: 26 setups mot 28 i den ekte. Den
+ekte feeden var uendret felt for felt.
+
+**Ved omstarten av boten:** sjekk at kursene kommer for alle symboler (den nye
+abonnementsmeldingen med tidsstempel og en uke med historikk er ikke prøvd mot
+den ekte megleren), og at filene i `data/bot/candles/` dukker opp.
+
+**Slik leses skyggen** (fra `~/bedrock`):
+- `.venv/bin/python scripts/check_live_candles.py`: botens candler mot
+  meglerens egne.
+- `.venv/bin/python scripts/check_session_bars.py`: dagsbarene mot meglerens
+  timecandler (utslag og prisnivå).
+- `.venv/bin/python scripts/compare_shadow_feed.py`: skyggefeeden mot den
+  ekte.
+- `journalctl --user -u bedrock-bot | grep -E 'SKYGGE|STOPP-KURS'`
+- `journalctl --user -u bedrock-fetch-prices | grep shadow_bot_feed`: én linje
+  per skyggefeed, med instrumentene som feilet.
+
+**Før `close: bid`:** (1) samme close som megleren i minst 99 % av candlene,
+og en forklaring på resten. (2) Hver forskjell mellom `[BEKREFT]` og
+`[BEKREFT-SKYGGE]` følger av regelen. (3) Ingen `[STOPP-SKYGGE]` for en
+posisjon der megleren har stoppen. Mangler den, står det `[RECONCILE-AVVIK]`
+(én gang per posisjon, så søk bakover) eller `[T1-STOPP]` i loggen.
+(4) `fikk begge` i `check_live_candles.py` er nær 100 %. Ellers får ikke
+boten alle kursene candlene bygges av, og stoppvakten kan overse en.
+(5) Trail og T1 er regnet på nytt av candlene i `data/bot/candles/`, for
+skyggen logger bare bekreftelser og stopper. (6) Bytt ved omstart, helst uten
+åpne SCALP og SWING.
+
+**Før boten får øktbarene:** (1) utslag per økt innenfor 5 % av meglerens.
+(2) Avstanden mellom Yahoo og megleren må avklares før SCALP går på nye
+barer. Den er like stor som SCALP-stoppen (0,3 ATR) for flere instrumenter,
+så «nivåer i meglerens prisrom» (trinn 5) må trolig tas først. (3) Dette er
+ikke skrevet: timebarene må hentes før den ekte regenereringen, med
+tidsgrense og sperre mot gamle barer, og `signals-all` må få
+`--d1-bars sessions`. I dag hentes de etterpå, og svarer Yahoo uten nye barer
+for et instrument, blir det ikke meldt. (4) `bedrock signals <inst>`,
+backtest, `outcomes` og `/prices` i UI leser fortsatt radene. (5) Krypto,
+Platinum og energi har ingen timebarer. (6) `vol_regime` teller med økta som
+pågår (median −0,06 de første tre timene, under 1,5 % av maks score).
+
+3a og 3b byttes ikke samme uke. Ellers ser ingen hva som ga hva.
+
+**Operatør bør vite ved byttet:** boten bekrefter omtrent ett kjøp mer i uken,
+og kjøp taper så lenge markedet faller (SWING BUY −0,08R per forsøk i høst,
+rundt null over 2,4 år). USD-konflikt går fra full sperre for kjøp til at
+omtrent halvparten til tre firedeler slipper gjennom.
+
+**Følg med på:** helligdagene i USA 18. januar og 15. februar 2027. Yahoo
+mangler timebarer da, og siste kurs brukes i stedet
+(`fetch/yahoo.py::place_last_quote`).
+
+**Funnet underveis, ikke rettet:**
+- **Spreadsperren for råvarer hoppes over når boten mangler ATR**, altså de
+  første timene etter hver innlogging. Alle fire råvareordrene siden 9. nov
+  gikk gjennom slik (Coffee 1. des, Sugar 9. des, Cotton og Sugar 28. des),
+  med spread 1,03–2,23 × ATR mot grensen 0,40. Det samme bomullssignalet ble
+  sperret 23. des. Sperren stoppet 174 andre. Med `close: bid` vil råvarer
+  nesten aldri slippe gjennom med dagens grense.
+- **COPPER** har feil enhet: feeden er i USD per pund, megleren i USD per
+  tonn (forhold 2 181). Boten har aldri handlet den.
+
+**Neste:** omstart av boten, så skyggen der kommer i gang (krever ja). Helst
+med spreadsperren for råvarer rettet først. Byttet tidligst rundt 11. januar.
+Åpent fra 21. des: restart av `bedrock-server` (sudo).
+
 ### 2026-12-28 — boten startet på nytt: vakten mot gammel bunn er i drift
 
 **Hva:** Operatør godkjente omstarten («Start på nytt»). Boten kjører nå
@@ -1777,9 +1903,14 @@ Verifikasjon: pyright 0/0, ruff clean, **pytest 2929/2929 grønt** (5 min).
   nattlig kopi av handelsloggen til `~/bedrock-backup`, feed-arkiv i
   `data/_meta/feed_archive/`. Neste token-utløp ca. 11. jan 2027 kl. 10:53
   er første ekte prøve av ny innlogging.
-- **Grunnfeil funnet, ikke rettet (trinn 3–5):** flere D1-rader per dag
-  (ATR 0,60 av ekte), live-candles close = low, oppetid ca. 30 %. Score og
-  nivåer viser ingen målbar kant på 1–10 dager. Rapport og tiltaksliste:
+- **Trinn 3 i skygge (2026-12-29):** rettingene for de to grunnfeilene i
+  prisene (flere D1-rader per dag, ATR 0,59 av ekte, og live-candles med
+  close = low) er skrevet, men styrer ingen handler. Skyggefeeden lages etter
+  timehentingen av priser. Skyggen i boten starter ved neste omstart. Byttet
+  avgjøres tidligst rundt 11. januar 2027, med kravene i sesjonsloggen
+  29. des.
+- **Ikke rettet (trinn 4–5):** oppetid ca. 30 %. Score og nivåer viser ingen
+  målbar kant på 1–10 dager. Rapport og tiltaksliste:
   https://claude.ai/artifact/SfrjfjyRhnVBx25RwgMzz3
 - **GitHub-kontrollen (2026-12-27):** grønn igjen, og testene kjører ved
   push til `main` på Python 3.12, som boten (`958c455`, `4a432e5`). Kommer
@@ -2359,6 +2490,19 @@ ferdig og 12.6-rebalansering er gjort.
   `git status` før retry; aldri `git add -u`.
 
 ## Open questions to user
+
+### Session 2026-12-29 — trinn 3
+
+- **Skal spreadsperren for råvarer gjelde også når boten mangler ATR?** I dag
+  hoppes den over de første timene etter hver innlogging. Alle fire
+  råvareordrene siden 9. nov gikk gjennom slik. Anbefalt: ingen ATR, ingen
+  ordre.
+- **Bytte til riktige candler** (`close: bid`, og øktbarer i feeden) tidligst
+  rundt 11. januar 2027. Aldri begge i samme uke.
+- **COPPER i boten:** feil enhet (USD per pund mot USD per tonn), så den er
+  aldri handlet. Regne om, eller ta den ut av `bot_whitelist.yaml`?
+- **T1 for et salg** dømmes på bid, mens megleren lukker på ask. Dømt på ask
+  ville megleren alltid tatt hele målet først.
 
 ### Session 2026-12-22 — trinn 1
 
