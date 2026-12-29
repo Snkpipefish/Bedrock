@@ -11,18 +11,42 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from flask import Flask
 
 from bedrock.bot.config import load_bot_config
+from bedrock.bot.exit import DEFAULT_TRADE_LOG_PATH as BOT_TRADE_LOG_PATH
 from bedrock.signal_server import create_app
 from bedrock.signal_server.config import ServerConfig
 
 
-def _make_app(*, bot_state_dir: Path, signals_bot_path: Path | None = None) -> object:
+def _make_app(*, bot_state_dir: Path, signals_bot_path: Path | None = None) -> Flask:
     cfg = ServerConfig(
         bot_state_dir=bot_state_dir,
+        trade_log_path=bot_state_dir / "signal_log.json",
         signals_bot_path=signals_bot_path or (bot_state_dir / "signals_bot.json"),
     )
     return create_app(cfg)
+
+
+def _trade(
+    instrument: str,
+    direction: str,
+    horizon: str,
+    closed_at: str | None,
+    **pnl: object,
+) -> dict[str, object]:
+    """En linje i handelsloggen, slik boten skriver den."""
+    return {
+        "timestamp": "2026-05-01 12:00 timezone.utc",
+        "signal": {"instrument": instrument, "direction": direction, "horizon": horizon},
+        "closed_at": closed_at,
+        "result": "win" if closed_at else None,
+        "pnl": {"pnl_usd": 12.34, "pips": 3.0, **pnl} if closed_at else None,
+    }
+
+
+def _write_trade_log(bot_dir: Path, entries: list[dict[str, object]]) -> None:
+    (bot_dir / "signal_log.json").write_text(json.dumps({"entries": entries}))
 
 
 @pytest.fixture
@@ -59,21 +83,12 @@ def test_bot_status_with_daily_loss_and_trade(client, tmp_path: Path) -> None:
     daily = bot_dir / "daily_loss_state.json"
     daily.write_text(json.dumps({"date": "2026-05-01", "daily_loss": 42.50}))
 
-    trade_log = bot_dir / "trade_log.jsonl"
-    trade_log.write_text(
-        json.dumps({"instrument": "AUDUSD", "direction": "buy"})
-        + "\n"
-        + json.dumps(
-            {
-                "instrument": "GOLD",
-                "direction": "sell",
-                "horizon": "SWING",
-                "result": "T1_HIT",
-                "pnl_usd": 12.34,
-                "closed_at": "2026-05-01T15:30:00Z",
-            }
-        )
-        + "\n"
+    _write_trade_log(
+        bot_dir,
+        [
+            _trade("AUDUSD", "BUY", "SCALP", None),
+            _trade("GOLD", "SELL", "SWING", "2026-05-01 15:30 timezone.utc", pnl_real=True),
+        ],
     )
 
     signals.write_text("[]")
@@ -89,10 +104,15 @@ def test_bot_status_with_daily_loss_and_trade(client, tmp_path: Path) -> None:
     assert body["daily_loss"]["date"] == "2026-05-01"
     assert body["daily_loss"]["daily_loss"] == 42.50
     assert body["daily_loss"]["currency"] == "NOK"
-    assert body["last_trade"]["instrument"] == "GOLD"
-    assert body["last_trade"]["direction"] == "sell"
-    assert body["last_trade"]["result"] == "T1_HIT"
-    assert body["last_trade"]["pnl_usd"] == 12.34
+    assert body["last_trade"] == {
+        "instrument": "GOLD",
+        "direction": "SELL",
+        "horizon": "SWING",
+        "result": "win",
+        "pnl_usd": 12.34,
+        "currency": "NOK",
+        "closed_at": "2026-05-01T15:30:00+00:00",
+    }
     assert body["signals_bot"]["exists"] is True
     assert body["signals_bot"]["age_seconds"] is not None
     assert body["signals_bot"]["age_seconds"] >= 0
@@ -111,15 +131,61 @@ def test_bot_status_corrupt_daily_loss_tolerated(client) -> None:
 
 
 def test_bot_status_empty_trade_log(client) -> None:
-    """Tom trade_log.jsonl → last_trade=None, ikke 500."""
+    """Tom handelslogg → last_trade=None, ikke 500."""
     c, bot_dir, _signals = client
-    (bot_dir / "trade_log.jsonl").write_text("")
+    (bot_dir / "signal_log.json").write_text("")
 
     with patch("bedrock.signal_server.endpoints.ui._systemctl_user_is_active") as mock:
         mock.return_value = ("inactive", "dead")
         resp = c.get("/api/ui/bot_status")
     assert resp.status_code == 200
     assert resp.get_json()["last_trade"] is None
+
+
+def test_last_trade_is_the_one_closed_last_not_opened_last(client) -> None:
+    """Loggen er sortert på når handlene ble åpnet, og MAKRO står lenge åpen."""
+    c, bot_dir, _signals = client
+    _write_trade_log(
+        bot_dir,
+        [
+            _trade("Sugar", "BUY", "MAKRO", None),
+            _trade("SILVER", "SELL", "SWING", "2026-12-29 08:40 timezone.utc"),
+            _trade("US100", "BUY", "SWING", "2026-12-28 07:17 timezone.utc"),
+            _trade("EURUSD", "SELL", "MAKRO", "2026-12-30 13:05 timezone.utc"),
+        ],
+    )
+
+    with patch("bedrock.signal_server.endpoints.ui._systemctl_user_is_active") as mock:
+        mock.return_value = ("active", "running")
+        bot_status = c.get("/api/ui/bot_status").get_json()
+    widget = c.get("/api/ui/widget").get_json()
+
+    for last in (bot_status["last_trade"], widget["bot"]["last_close"]):
+        assert (last["instrument"], last["closed_at"]) == ("EURUSD", "2026-12-30T13:05:00+00:00")
+    assert widget["bot"]["open_positions"] == 1
+
+
+def test_last_trade_with_an_old_estimate_says_dollars(client) -> None:
+    c, bot_dir, _signals = client
+    _write_trade_log(bot_dir, [_trade("GOLD", "BUY", "SWING", "2026-05-04 10:03 timezone.utc")])
+
+    with patch("bedrock.signal_server.endpoints.ui._systemctl_user_is_active") as mock:
+        mock.return_value = ("active", "running")
+        last = c.get("/api/ui/bot_status").get_json()["last_trade"]
+    assert (last["pnl_usd"], last["currency"]) == (12.34, "USD")
+
+
+def test_last_trade_shows_a_time_it_cannot_read_as_it_stands(client) -> None:
+    c, bot_dir, _signals = client
+    _write_trade_log(bot_dir, [_trade("GOLD", "BUY", "SWING", "4. mai 2026")])
+    widget = c.get("/api/ui/widget").get_json()
+    assert widget["bot"]["last_close"]["closed_at"] == "4. mai 2026"
+
+
+def test_page_reads_the_same_trade_log_as_the_bot_writes() -> None:
+    """Siden lette fra mai til desember 2026 etter en fil boten ikke skriver."""
+    written = BOT_TRADE_LOG_PATH.relative_to(Path.home() / "bedrock")
+    assert ServerConfig().trade_log_path == written
 
 
 def test_page_uses_the_same_account_currency_as_the_bot() -> None:

@@ -7,8 +7,7 @@ De persisteres lokalt for review og resilience over restart.
 
 | Fil | Innhold | Skriver |
 |---|---|---|
-| `signal_log.json` | Closed trades (JSON-array, full historikk siden bot-start) | `bedrock.bot.exit.ExitEngine._append_trade_log` |
-| `trade_log.jsonl` | (alternativ jsonl-format hvis eldre versjon brukes) | samme |
+| `signal_log.json` | Alle handler, åpne og lukkede: `{"entries": [...]}`, sist åpnet først | `EntryEngine` når de åpnes, `ExitEngine` når de lukkes |
 | `daily_loss_state.json` | `{date, daily_loss}` for daglig PnL-rollover | `SafetyMonitor` |
 | `agri_symbol_info.json` | cTrader symbol-id mapping (cache, regen ved bot-restart) | `bot/instruments.py` |
 
@@ -18,9 +17,6 @@ Plan: månedlig review av `signal_log.json` for hit-rate per
 (instrument, horisont, grade) på demo-konto. Loggen bygger seg
 opp uavhengig — ingen retention-script trengs i 12.9-vinduet.
 
-Hvis det blir fysisk stort (>100 MB), vurder å rotere ved måneds-
-slutt:
-```
-mv signal_log.json signal_log_$(date +%Y-%m).json
-echo "[]" > signal_log.json
-```
+Ikke tøm eller roter den. Boten leser den når den starter, for å finne
+stoppen til åpne posisjoner og nivåene den har tapt på. `bedrock-backup-tradelog`
+tar en kopi hver natt.

@@ -129,6 +129,38 @@ def _sum_pnl(entries: list[dict[str, Any]]) -> tuple[float, int]:
     return round(total, 2), left_out
 
 
+def _iso_time(logged: str) -> str:
+    """Tiden i loggen («2026-12-29 08:40 timezone.utc») som ISO 8601."""
+    try:
+        parsed = datetime.strptime(logged, "%Y-%m-%d %H:%M timezone.utc")
+    except ValueError:
+        return logged
+    return parsed.replace(tzinfo=timezone.utc).isoformat()
+
+
+def _last_closed_trade(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Handelen som ble lukket sist, eller None når ingen er lukket.
+
+    Loggen er sortert på når handlene ble åpnet, så den øverste lukkede er
+    ikke alltid den siste.
+    """
+    closed = [e for e in entries if e.get("closed_at")]
+    if not closed:
+        return None
+    last = max(closed, key=lambda e: e["closed_at"])
+    signal = last.get("signal") or {}
+    pnl = last.get("pnl") or {}
+    return {
+        "instrument": signal.get("instrument"),
+        "direction": signal.get("direction"),
+        "horizon": signal.get("horizon"),
+        "result": last.get("result"),
+        "pnl_usd": pnl.get("pnl_usd"),
+        "currency": _pnl_currency(pnl, _config().account_currency),
+        "closed_at": _iso_time(last["closed_at"]),
+    }
+
+
 # ─────────────────────────────────────────────────────────────
 # Static: index.html + assets
 # ─────────────────────────────────────────────────────────────
@@ -378,26 +410,12 @@ def _read_widget_bot_status(trade_log: dict[str, Any]) -> dict[str, Any]:
             log.debug("[WIDGET] pgrep call feilet: %s", exc)
 
     entries = trade_log.get("entries", [])
-    last_close = None
-    for e in entries:
-        closed_at = e.get("closed_at")
-        if closed_at:
-            sig = e.get("signal") or {}
-            last_close = {
-                "closed_at": closed_at,
-                "instrument": sig.get("instrument"),
-                "direction": sig.get("direction"),
-                "result": e.get("result"),
-                "pnl_usd": (e.get("pnl") or {}).get("pnl_usd"),
-            }
-            break  # entries er nyeste-først
-
     open_count = sum(1 for e in entries if not e.get("closed_at"))
 
     return {
         "service_status": status,
         "open_positions": open_count,
-        "last_close": last_close,
+        "last_close": _last_closed_trade(entries),
     }
 
 
@@ -1675,38 +1693,6 @@ def _read_daily_loss(state_dir: Path) -> dict[str, Any]:
     }
 
 
-def _read_last_trade(state_dir: Path) -> dict[str, Any] | None:
-    """Les siste linje av trade_log.jsonl. None hvis fil mangler/tom."""
-    log_file = state_dir / "trade_log.jsonl"
-    if not log_file.exists():
-        return None
-    try:
-        # Filen er typisk små-til-mellomstore (én linje per closed trade);
-        # les alt og ta siste linje. Ingen seek-back-optimisering nødvendig.
-        text = log_file.read_text(encoding="utf-8")
-    except OSError as exc:
-        log.warning("[UI] trade_log.jsonl read-feil: %s", exc)
-        return None
-    lines = [ln for ln in text.splitlines() if ln.strip()]
-    if not lines:
-        return None
-    try:
-        last = json.loads(lines[-1])
-    except json.JSONDecodeError as exc:
-        log.warning("[UI] trade_log.jsonl siste linje korrupt: %s", exc)
-        return None
-    if not isinstance(last, dict):
-        return None
-    return {
-        "instrument": last.get("instrument") or last.get("symbol"),
-        "direction": last.get("direction"),
-        "horizon": last.get("horizon"),
-        "result": last.get("result") or last.get("outcome"),
-        "pnl_usd": last.get("pnl_usd") or last.get("pnl"),
-        "closed_at": last.get("closed_at") or last.get("timestamp") or last.get("ts"),
-    }
-
-
 def _signals_bot_age(path: Path, now: datetime) -> dict[str, Any]:
     """Returner alder + mtime for signals_bot.json."""
     if not path.exists():
@@ -1844,7 +1830,7 @@ def bot_status() -> Response:
     Aggregerer:
     - systemd user-service-state (`bedrock-bot.service`)
     - daily-loss-state (filinnhold + dato)
-    - siste closed trade (jsonl tail)
+    - siste lukkede trade (fra handelsloggen)
     - signals_bot.json freshness (alder fra mtime)
 
     Alle delene er tolerante for missing files/services — UI viser
@@ -1858,7 +1844,7 @@ def bot_status() -> Response:
 
     state, sub_state = _systemctl_user_is_active(cfg.bot_service_name)
     daily = _read_daily_loss(cfg.bot_state_dir)
-    last_trade = _read_last_trade(cfg.bot_state_dir)
+    last_trade = _last_closed_trade(_read_trade_log()["entries"])
     signals = _signals_bot_age(cfg.signals_bot_path, now)
 
     return jsonify(

@@ -87,8 +87,7 @@ class ServerConfig(BaseModel):
     fetch_config_path: Path = Field(default=Path("config/fetch.yaml"))
 
     # UI-fane Datakilder bot-status-panel (sub-fase 12.9 D5).
-    # Bot persisterer daily_loss_state.json + trade_log.jsonl her;
-    # UI leser kun, skriver aldri.
+    # Bot persisterer daily_loss_state.json her; UI leser kun, skriver aldri.
     bot_state_dir: Path = Field(default=DEFAULT_BOT_STATE_DIR)
     bot_service_name: str = "bedrock-bot.service"
 

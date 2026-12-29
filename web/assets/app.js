@@ -825,6 +825,15 @@ function _formatAge(seconds) {
   return (seconds / 86400).toFixed(1) + 'd';
 }
 
+// ISO-tid → «29.12.2026, 09:40» i PC-ens tidssone
+function _formatLocalTime(iso) {
+  const time = new Date(iso);
+  if (Number.isNaN(time.getTime())) return iso || '–';
+  return time.toLocaleString('nb-NO', {
+    day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
+}
+
 function _serviceClass(state) {
   if (state === 'active') return 'ok';
   if (state === 'failed') return 'fail';
@@ -866,8 +875,8 @@ function renderBotStatus(res) {
   const t = res.last_trade;
   const lastTradeHtml = t
     ? `<strong>${t.instrument || '?'}</strong> ${t.direction || ''} ${t.horizon || ''}
-       → ${t.result || '?'} ${t.pnl_usd !== null && t.pnl_usd !== undefined ? '($' + Number(t.pnl_usd).toFixed(2) + ')' : ''}
-       <span class="bot-stat-meta">${t.closed_at || ''}</span>`
+       → ${t.result || '?'} ${t.pnl_usd !== null && t.pnl_usd !== undefined ? `(${Number(t.pnl_usd).toFixed(2)} ${t.currency || ACCOUNT_CCY})` : ''}
+       <span class="bot-stat-meta">lukket ${_formatLocalTime(t.closed_at)}</span>`
     : '<span class="bot-stat-meta">Ingen trades logget</span>';
 
   root.innerHTML = `
