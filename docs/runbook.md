@@ -6,7 +6,7 @@ Stub. Utfylles gradvis etter hvert som pipelinen tas i bruk og incidents dukker 
 
 1. **Først: sjekk STATE.md og logger.** Ofte er det åpenbart hva som feilet.
 2. **Ikke force-push til main.** Heller revert-commit med forklaring.
-3. **Kill-switch er trygt å bruke.** `bedrock kill all` stopper nye trades mens du undersøker.
+3. **Er du i tvil, stopp boten.** Det stopper nye trades mens du undersøker. Se «Stoppe boten».
 
 ## Vanlige scenarioer
 
@@ -35,12 +35,12 @@ systemctl status bedrock-server.service
 journalctl -u bedrock-server -n 100
 ```
 
-Typiske årsaker: port 5000 i bruk av noe annet, SCALP_API_KEY mismatch.
+Typisk årsak: port 5100 i bruk av noe annet.
 
 ### Bot har mistet forbindelse til cTrader
 
 ```bash
-tail -n 200 logs/bot.log | grep -i "reconnect\|protobuf\|ssl"
+journalctl --user -u bedrock-bot --since "1 hour ago" | grep -i "tilkobl\|frakobl\|watchdog"
 ```
 
 Auto-reconnect håndterer de fleste tilfeller. Hvis ikke: restart service.
@@ -52,18 +52,23 @@ Vanlige årsaker:
 - Non-fast-forward: en annen process pushet først. Rebase og prøv igjen.
 - Credentials utløpt: refresh GitHub-token.
 
-### Kill-switch
+### Stoppe boten
 
 ```bash
-# Stopp alle åpne trades og blokker nye
-bedrock kill all
-
-# Stopp én spesifikk
-bedrock kill sig_abc123
-
-# Resume
-bedrock resume
+systemctl --user stop bedrock-bot
 ```
+
+Åpne posisjoner blir stående med stoppen og målet megleren har. Boten flytter dem
+ikke mens den er stoppet. Skal en posisjon lukkes, må det gjøres i cTrader.
+
+Start den igjen:
+
+```bash
+systemctl --user start bedrock-bot
+```
+
+Det finnes ingen `bedrock kill`-kommando, og boten ser ikke det som legges inn
+med `POST /kill` på serveren.
 
 ## Rollback til forrige fase-tag
 
