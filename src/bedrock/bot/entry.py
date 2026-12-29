@@ -2086,22 +2086,35 @@ class EntryEngine:
                 self._remove_state(state)
                 return
 
-            # 3) Spreadfilter — spread > max_ratio × ATR14
+            # 3) Spreadfilter — spread > max_ratio × ATR14. Uten ATR eller kurs
+            # vet ikke boten om spreaden er for vid, og da sendes ingen ordre.
+            # ATR mangler de første timene etter en innlogging hvis markedet
+            # har vært stengt. Alle fire råvareordrene fra 9. nov til 28. des
+            # 2026 gikk ut slik, med spread på rundt 1–2 × ATR.
             atr = self.get_atr14(state.symbol_id)
-            if atr:
-                bid = self._client.last_bid.get(state.symbol_id, 0)
-                ask = self._client.last_ask.get(state.symbol_id, 0)
-                spread = ask - bid if ask > bid else 0.0
-                if spread > agri_cfg.max_spread_atr_ratio * atr:
-                    log.info(
-                        "[AGRI] %s blokkert — spread for vid: %.5f > %.0f%%×ATR (%.5f).",
-                        sig["id"],
-                        spread,
-                        agri_cfg.max_spread_atr_ratio * 100,
-                        atr,
-                    )
-                    self._remove_state(state)
-                    return
+            bid = self._client.last_bid.get(state.symbol_id)
+            ask = self._client.last_ask.get(state.symbol_id)
+            if not (atr and bid and ask):
+                log.info(
+                    "[AGRI] %s blokkert — spreaden kan ikke vurderes (ATR=%s bid=%s ask=%s).",
+                    sig["id"],
+                    atr,
+                    bid,
+                    ask,
+                )
+                self._remove_state(state)
+                return
+            spread = ask - bid
+            if spread > agri_cfg.max_spread_atr_ratio * atr:
+                log.info(
+                    "[AGRI] %s blokkert — spread for vid: %.5f > %.0f%%×ATR (%.5f).",
+                    sig["id"],
+                    spread,
+                    agri_cfg.max_spread_atr_ratio * 100,
+                    atr,
+                )
+                self._remove_state(state)
+                return
 
         # ── Sizing (risikobasert) ─────────────────────────────
         # lots = risk_amount / (SL-avstand × enheter/lot × quote→konto).

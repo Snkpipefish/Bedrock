@@ -259,6 +259,8 @@ reloadable:
   agri:
     max_concurrent: 2
     max_per_subgroup: 1
+    # Ingen ordre når spreaden er større enn dette × ATR på 15 minutter, eller
+    # når boten mangler ATR eller kurs (som de første timene etter innlogging).
     max_spread_atr_ratio: 0.40
     # Åpningstider i CET (Europe/Oslo) — DST-korrekt via ZoneInfo
     session_times_cet:

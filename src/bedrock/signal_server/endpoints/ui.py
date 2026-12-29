@@ -402,7 +402,7 @@ _RE_SETUP_ID = re.compile(r"\b([0-9a-f]{12})\b")
 _RE_HORIZON = re.compile(r"\[(SCALP|SWING|MAKRO)\]")
 _BLOCK_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("sl_spread", re.compile(r"\[SL-SPREAD BLOKKERT\]")),
-    ("agri_spread", re.compile(r"\[AGRI\].*spread for vid")),
+    ("agri_spread", re.compile(r"\[AGRI\].*(spread for vid|spreaden kan ikke vurderes)")),
     ("agri_session", re.compile(r"\[AGRI\].*utenfor session")),
     ("cooldown", re.compile(r"\[COOLDOWN\].*tap")),
     ("daily_loss", re.compile(r"\[DAGLIG TAP\] Grense passert")),

@@ -184,6 +184,8 @@ def _engine(
         trade_log_path=tmp_path / "signal_log.json",
     )
     eng.on_symbols_ready(client)
+    for sid in client.symbol_map.values():
+        eng.atr14[sid] = [10 * PIP]
     return eng
 
 
@@ -525,6 +527,14 @@ def _reject_agri_spread(c: _Ctx) -> None:
     c.eng.atr14[1] = [PIP]  # spread 1 pip > 40 % av ATR 1 pip
 
 
+def _reject_agri_no_atr(c: _Ctx) -> None:
+    c.eng.atr14.clear()
+
+
+def _reject_agri_no_ask(c: _Ctx) -> None:
+    c.client.last_ask.clear()  # et salg fylles på bid og trenger ikke ask
+
+
 def _reject_balance_unknown(c: _Ctx) -> None:
     c.client.account_balance = 0.0
 
@@ -572,6 +582,8 @@ _REJECTIONS: list[tuple[str, str, str, Callable[[_Ctx], None], str]] = [
     ("agri-undergruppe", "Corn", "SWING", _reject_agri_subgroup, "subgroup 'grains' full"),
     ("agri-session", "Corn", "SWING", _reject_agri_session, "utenfor session"),
     ("agri-spread", "Corn", "SWING", _reject_agri_spread, "spread for vid"),
+    ("agri-uten-atr", "Corn", "SWING", _reject_agri_no_atr, "kan ikke vurderes (ATR=None"),
+    ("agri-uten-ask", "Corn", "SWING", _reject_agri_no_ask, "ask=None"),
     ("balanse-ukjent", "EURUSD", "SWING", _reject_balance_unknown, "kontobalanse ukjent"),
     ("mangler-kurs", "EURUSD", "SWING", _reject_missing_fx_rate, "mangler valutakurs"),
     ("sizing", "EURUSD", "SWING", _reject_sizing, "symbol_info/lot_size mangler"),
