@@ -227,8 +227,9 @@ def trade_log() -> Response:
 
     Ingen filtrering i runde 1 — UI-et sorterer/filtrerer klientside.
     Query-param `limit` (heltall) kutter listen til første N entries
-    (entries er allerede nyeste-først fra log-writer). `pnl_ccy` fylles
-    inn der loggen mangler den, så UI-et kan vise riktig valuta.
+    (entries er allerede nyeste-først fra log-writer). Handler som fortsatt
+    er åpne, er med uansett. `pnl_ccy` fylles inn der loggen mangler den, så
+    UI-et kan vise riktig valuta.
     """
     data = _read_trade_log()
     from flask import request
@@ -239,7 +240,8 @@ def trade_log() -> Response:
         try:
             limit = int(limit_str)
             if limit > 0:
-                entries = entries[:limit]
+                still_open = [e for e in entries[limit:] if e.get("result") is None]
+                entries = entries[:limit] + still_open
         except ValueError:
             pass  # Ignorer ugyldig limit
     account_currency = _config().account_currency

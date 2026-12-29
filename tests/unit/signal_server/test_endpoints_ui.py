@@ -237,13 +237,21 @@ def test_trade_log_returns_entries(client: FlaskClient, trade_log_path: Path) ->
 
 
 def test_trade_log_limit_truncates(client: FlaskClient, trade_log_path: Path) -> None:
-    _write_log(
-        trade_log_path, [{"timestamp": f"t{i}", "signal": {"id": f"s{i}"}} for i in range(10)]
-    )
+    _write_log(trade_log_path, [{"signal": {"id": f"s{i}"}, "result": "win"} for i in range(10)])
     r = client.get("/api/ui/trade_log?limit=3")
     data = r.get_json()
     assert data["total_count"] == 10
     assert len(data["entries"]) == 3
+
+
+def test_trade_log_limit_keeps_old_trades_that_are_still_open(
+    client: FlaskClient, trade_log_path: Path
+) -> None:
+    """En posisjon fra september lå utenfor de 100 nyeste og manglet i lista."""
+    closed = [{"signal": {"id": f"s{i}"}, "result": "win"} for i in range(5)]
+    _write_log(trade_log_path, [*closed, {"signal": {"id": "gammel"}, "result": None}])
+    data = client.get("/api/ui/trade_log?limit=2").get_json()
+    assert [e["signal"]["id"] for e in data["entries"]] == ["s0", "s1", "gammel"]
 
 
 def test_trade_log_invalid_limit_ignored(client: FlaskClient, trade_log_path: Path) -> None:
