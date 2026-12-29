@@ -14,8 +14,7 @@ råvareordrene fra 9. nov gikk ut slik, og spilt av på nytt blir alle sperret.
 - **Regn med at råvarer i praksis ikke handles.** Smaleste spread i loggen er
   0,71 × ATR (Cocoa 9. nov), median 2,35, og grensen er 0,40. Cotton og Sugar
   fra 28. des er åpne og styres av stoppene som før.
-- Nettsiden teller den nye linjen som spreadsperre etter neste omstart av
-  `bedrock-server`.
+- Nettsiden teller den nye linjen som spreadsperre.
 
 **Candlene i skyggen** (`0f5def8`). En kurs i en melding med bare noen av
 candlene teller nå for de andre også. Ikke kjent om megleren sender slike.
@@ -52,6 +51,13 @@ førte den inn med ekte tall da PC-en våknet (`[LOST-CLOSE]`). Konto
 kl. 00:41, med timebarer for 16 av 16. Den hopper over når det er under 30
 minutter siden forrige, som kl. 15:40.
 
+**Nettsiden** (`bedrock-server`) startet på nytt kl. 18:10:21, etter ja fra
+operatør. Den hadde gått på kode fra 21. des. Den var borte i ett sekund, rett
+etter at boten hadde hentet setupene. Gammel og ny kode svarte likt på alle
+lesesidene, bortsett fra `/api/ui/pipeline_health`: den har gitt 500 siden
+21. des, fordi den gamle prosessen ikke kjente `active_months`. Nå svarer 23 av
+23 sider, fanen Datakilder virker, og boten får de samme 24 setupene.
+
 **Veien tilbake for 3a** (øvd i en kopi, 1 155 bot-tester grønne). En vanlig
 `git revert 9aecb12` gir konflikt og fjerner filer som testene og
 `check_session_bars.py` trenger. Kode og `bot.yaml` må tilbake samtidig, ellers
@@ -80,10 +86,14 @@ false` og starte på nytt.
   ganger siden 9. nov, uten ordrer de dagene.
 - Skjermvarselet ser bare etter `[RECONCILE]`. Får boten ingen kurser, logger
   den inn på nytt omtrent hvert femte minutt uten at varselet slår ut.
+- Nettsiden, fanen Datakilder: «Siste trade» er alltid tom, for den leser
+  `data/bot/trade_log.jsonl`, som ingen skriver (boten skriver
+  `signal_log.json`). To av de fire daglige sjekkene (`pipeline_log_errors` og
+  `agri_tp_override`) leser filer som ikke finnes, og er derfor alltid grønne.
+- Nettsiden viser NOK som USD: PnL i Handelslogg og dagens tap i Datakilder.
 
 **Neste:** les skyggen første gang rundt 5. januar (kommandoene står i
-innlegget under). Byttet avgjøres tidligst rundt 11. januar. Åpent fra
-21. des: restart av `bedrock-server` (sudo).
+innlegget under). Byttet avgjøres tidligst rundt 11. januar.
 
 ### 2026-12-29 — trinn 3 i skygge: riktige candler i boten, én dagsbar per økt
 
@@ -2004,8 +2014,8 @@ Verifikasjon: pyright 0/0, ruff clean, **pytest 2929/2929 grønt** (5 min).
   måned etter API-endring hos UN (`0291e37`); data til og med aug 2026.
   Ferskhets-terskler rettet for USDA PSD og ENSO, og `crop_progress`
   måles kun mai–nov via nytt `active_months`-felt (`0094951`). Monitor
-  OK ved manuell kjøring. **`bedrock-server` må restartes** for at
-  pipeline-helse-panelet i UI skal virke igjen.
+  OK ved manuell kjøring. `bedrock-server` startet på nytt 29. des kl.
+  18:10:21, og pipeline-helse-panelet i UI virker igjen.
 - **Drift (2026-11-24):** boten var død 11.–24. nov (exit 78) fordi
   Regnbue (`~/prosjekter/setups`) fornyet de delte cTrader-tokenene i
   `secrets.env` og dermed drepte botens in-memory-tokens. Restartet;
