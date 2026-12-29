@@ -2,6 +2,89 @@
 
 ## Session log (most recent first)
 
+### 2026-12-29 (b) — boten startet på nytt: råvaresperren tettet, skyggen i gang
+
+**Hva:** Operatør sa «Rett og start». To rettinger er på main, og boten kjører
+`0f5def8`.
+
+**Råvaresperren** (`69f2898`). Ingen ordre i en råvare når boten mangler ATR
+eller kurs å måle spreaden mot. Loggen sier `[AGRI] … blokkert — spreaden kan
+ikke vurderes (ATR=None …)`. Før ble sjekken hoppet over. Alle fire
+råvareordrene fra 9. nov gikk ut slik, og spilt av på nytt blir alle sperret.
+- **Regn med at råvarer i praksis ikke handles.** Smaleste spread i loggen er
+  0,71 × ATR (Cocoa 9. nov), median 2,35, og grensen er 0,40. Cotton og Sugar
+  fra 28. des er åpne og styres av stoppene som før.
+- Nettsiden teller den nye linjen som spreadsperre etter neste omstart av
+  `bedrock-server`.
+
+**Candlene i skyggen** (`0f5def8`). En kurs i en melding med bare noen av
+candlene teller nå for de andre også. Ikke kjent om megleren sender slike.
+
+**Kontroll før start:** tre uavhengige gjennomganger fant ingenting som
+hindret start. I 322 000 tilfeldige valg i gammel og ny kode var eneste
+forskjell råvareordre uten ATR eller kurs. I simulerte innlogginger (22
+symboler, to runder historikk, brutt forbindelse) handlet ny og gammel bot
+likt. 4 531 tester grønne, 19 av 19 nye plantede feil avslørt.
+
+**Omstart 17:21:49** (åpent marked, ingen SCALP åpen): [KLAR] 17:21:54, fem
+posisjoner tatt over 17:22:14 med stoppene megleren har: EURUSD 1,07670,
+USDJPY 159,838, GOLD 3758,18, Cotton 86,90 og Sugar 16,68. Overtakelsen endret
+ingen stopp og rørte ikke handelsloggen. Dagens tap (2 084,66 NOK) ble lest inn
+igjen. Ingen WARNING/ERROR etter oppstart. Første faste
+avstemming kl. 17:36:55: fem posisjoner uten avvik, og handelsloggen fortsatt
+byte-lik.
+
+**Skyggen mot den ekte megleren:** de to forespørslene som ikke var prøvd,
+virker. Alle 22 symboler fikk en uke med 15-minutterscandler (115–670 hver), og
+hver candle har tidsstempel fra megleren, ca. 25 ms før PC-en fikk den. I de
+første hele 5-minutterscandlene fikk boten både bunnen og toppen i 22 av 22
+(krav 4 før `close: bid`), og 16 av dem lukket et annet sted enn på low.
+
+**Megleren lukket kontosesjonen** to ganger rett før omstarten, kl. 17:14:37 og
+17:21:09 (melding 2164). Den gamle boten var inne igjen etter 11 og 7 sekunder.
+Årsaken er ukjent. De fem gangene før var i helgene 5. og 12.–13. des, og ingen
+andre programmer på PC-en gikk mot megleren nå.
+
+**Siden forrige innlegg:** PC-en sov ca. 03:10–15:14. SILVER SWING salg
+#17813344 ble stoppet ut hos megleren kl. 09:40: −2 084,66 NOK, ca. −1R. Boten
+førte den inn med ekte tall da PC-en våknet (`[LOST-CLOSE]`). Konto
+435 266,14 NOK, fem åpne posisjoner. Skyggefeeden har gått som den skal siden
+kl. 00:41, med timebarer for 16 av 16. Den hopper over når det er under 30
+minutter siden forrige, som kl. 15:40.
+
+**Veien tilbake for 3a** (øvd i en kopi, 1 155 bot-tester grønne). En vanlig
+`git revert 9aecb12` gir konflikt og fjerner filer som testene og
+`check_session_bars.py` trenger. Kode og `bot.yaml` må tilbake samtidig, ellers
+starter ikke boten. Fra `~/bedrock`:
+```bash
+git revert --no-commit 9aecb12
+git checkout HEAD -- .gitignore src/bedrock/bot/candles.py tests/unit/bot/price_messages.py tests/unit/bot/test_candles.py
+git commit -m "revert: bygg candlene som før (9aecb12), spreadrettingen beholdes"
+.venv/bin/python -c "from bedrock.bot.config import load_bot_config as l; l('config/bot.yaml'); print('config OK')"
+systemctl --user restart bedrock-bot
+```
+Den første linjen melder konflikt. Det er ventet, og den andre løser den.
+Er bare skyggen i veien, holder det å sette `startup_only.candles.shadow:
+false` og starte på nytt.
+
+**Funnet, ikke rettet:**
+- Mangler boten ATR på 15 minutter, deles EMA-fallet på 1, og valuta får
+  EMA-poenget nesten uansett. 4 av 29 ordrer utenom råvarer siden 9. nov gikk
+  ut slik. Riktig ATR ville ikke stoppet noen av dem. Blir borte med
+  `close: bid`.
+- Vakten mot kursgap mandag kl. 00–01 slipper gjennom når ATR mangler. Siden
+  28. des henter boten en uke med timecandler, så det krever at den hentingen
+  feiler.
+- Klarer ikke signal-serveren å lese kalenderen, sender den en tom kalender og
+  `event_blackout_error`. Boten leser ikke feltet og handler videre. Fire
+  ganger siden 9. nov, uten ordrer de dagene.
+- Skjermvarselet ser bare etter `[RECONCILE]`. Får boten ingen kurser, logger
+  den inn på nytt omtrent hvert femte minutt uten at varselet slår ut.
+
+**Neste:** les skyggen første gang rundt 5. januar (kommandoene står i
+innlegget under). Byttet avgjøres tidligst rundt 11. januar. Åpent fra
+21. des: restart av `bedrock-server` (sudo).
+
 ### 2026-12-29 — trinn 3 i skygge: riktige candler i boten, én dagsbar per økt
 
 **Hva:** Operatør sa ja («Start trinn 3»). Begge rettingene er skrevet,
@@ -1892,13 +1975,14 @@ Verifikasjon: pyright 0/0, ruff clean, **pytest 2929/2929 grønt** (5 min).
   90 % [−0,18, +0,30]; dagens regler (fra 9. nov) +2,95R på 23,
   90 % [−0,42, +0,75].
   Loggen stemmer med kontoen på øret fra 9. nov. Risiko per handel
-  0,5 / 0,25 / 0,125 % (`36d9b30`). Etter dette er én handel lukket: US100
-  28. des, ca. −1,05R, konto 437 350,80 NOK.
-- **Bot (2026-12-28):** trinn 1 og 2 i tiltakslista, de tre
+  0,5 / 0,25 / 0,125 % (`36d9b30`). Etter dette er to handler lukket: US100
+  28. des (ca. −1,05R) og SILVER 29. des (ca. −1R), konto 435 266,14 NOK.
+- **Bot (2026-12-29):** trinn 1 og 2 i tiltakslista, de tre
   T1-rettingene (`ead29ed`, `a2caa9a`, `3be6a4c`), de tre
-  trail-rettingene (`ee1768e`, `8a3ecf7`, `6ad030c`) og vakten mot gammel
-  bunn (`2cfe21c`) er i drift. Boten kjører `c722702` (startet 28. des
-  14:51:44). Skjermvarsel når boten ikke
+  trail-rettingene (`ee1768e`, `8a3ecf7`, `6ad030c`), vakten mot gammel
+  bunn (`2cfe21c`) og den tettede spreadsperren for råvarer (`69f2898`) er i
+  drift. Råvarer handles derfor i praksis ikke. Boten kjører `0f5def8`
+  (startet 29. des 17:21:49). Skjermvarsel når boten ikke
   avstemmer (`bedrock-bot-watch.timer`) eller blir liggende død (`OnFailure`),
   nattlig kopi av handelsloggen til `~/bedrock-backup`, feed-arkiv i
   `data/_meta/feed_archive/`. Neste token-utløp ca. 11. jan 2027 kl. 10:53
@@ -1906,9 +1990,9 @@ Verifikasjon: pyright 0/0, ruff clean, **pytest 2929/2929 grønt** (5 min).
 - **Trinn 3 i skygge (2026-12-29):** rettingene for de to grunnfeilene i
   prisene (flere D1-rader per dag, ATR 0,59 av ekte, og live-candles med
   close = low) er skrevet, men styrer ingen handler. Skyggefeeden lages etter
-  timehentingen av priser. Skyggen i boten starter ved neste omstart. Byttet
-  avgjøres tidligst rundt 11. januar 2027, med kravene i sesjonsloggen
-  29. des.
+  timehentingen av priser. Skyggen i boten har gått siden 29. des kl. 17:21.
+  Byttet avgjøres tidligst rundt 11. januar 2027, med kravene i
+  sesjonsloggen 29. des.
 - **Ikke rettet (trinn 4–5):** oppetid ca. 30 %. Score og nivåer viser ingen
   målbar kant på 1–10 dager. Rapport og tiltaksliste:
   https://claude.ai/artifact/SfrjfjyRhnVBx25RwgMzz3
@@ -2493,10 +2577,9 @@ ferdig og 12.6-rebalansering er gjort.
 
 ### Session 2026-12-29 — trinn 3
 
-- **Skal spreadsperren for råvarer gjelde også når boten mangler ATR?** I dag
-  hoppes den over de første timene etter hver innlogging. Alle fire
-  råvareordrene siden 9. nov gikk gjennom slik. Anbefalt: ingen ATR, ingen
-  ordre.
+- **Grensen for råvarer (spread på 0,40 × ATR):** smaleste målte spread er
+  0,71, så med tett sperre handles råvarer i praksis aldri. Anbefalt: la den
+  stå. En råvarehandel i MAKRO koster 0,19–0,39R i spread.
 - **Bytte til riktige candler** (`close: bid`, og øktbarer i feeden) tidligst
   rundt 11. januar 2027. Aldri begge i samme uke.
 - **COPPER i boten:** feil enhet (USD per pund mot USD per tonn), så den er
