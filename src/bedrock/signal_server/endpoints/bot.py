@@ -29,9 +29,9 @@ from typing import Any
 
 from flask import Blueprint, current_app, jsonify, request
 
-from bedrock.data.store import DataStore
 from bedrock.signal_server.bot_adapter import adapt_to_bot_format, default_global_state
 from bedrock.signal_server.config import ServerConfig
+from bedrock.signal_server.database import open_store
 from bedrock.signal_server.global_state import build_global_state, fail_open_global_state
 
 log = logging.getLogger(__name__)
@@ -94,7 +94,7 @@ def _global_state_for(cfg: ServerConfig, now: datetime) -> dict[str, Any]:
         log.warning("[bot/signals] DB %s mangler — global_state uten blackout", cfg.db_path)
         return fail_open_global_state(f"db missing: {cfg.db_path}")
     try:
-        store = DataStore(cfg.db_path)
+        store = open_store(cfg.db_path)
         return build_global_state(store, now, cfg)
     except Exception as exc:
         log.warning("[bot/signals] global_state feilet (fail-open): %s", exc)

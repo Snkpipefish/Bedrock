@@ -247,7 +247,7 @@ def test_global_state_contains_event_blackout_and_geo_active(tmp_path, monkeypat
     path = tmp_path / "signals_bot.json"
     path.write_text(json.dumps([_make_entry()]))
     db = tmp_path / "bedrock.db"
-    db.touch()  # eksisterer → endpoint prøver DataStore(db)
+    db.touch()  # eksisterer → endpoint prøver open_store(db)
     wl = tmp_path / "bot_whitelist.yaml"
     wl.write_text(yaml.safe_dump({"mapping": {"Gold": "GOLD", "EURUSD": "EURUSD"}}))
     cal = tmp_path / "usda.yaml"
@@ -266,7 +266,7 @@ def test_global_state_contains_event_blackout_and_geo_active(tmp_path, monkeypat
             "fetched_at": ev_ts,
         }
     ]
-    monkeypatch.setattr(bot_mod, "DataStore", lambda _p: _FakeStore(rows))
+    monkeypatch.setattr(bot_mod, "open_store", lambda _p: _FakeStore(rows))
 
     app = _make_app(path, db_path=db, bot_whitelist_path=wl, usda_calendar_path=cal)
     resp = app.test_client().get("/bot/signals")
@@ -306,7 +306,7 @@ def test_global_state_never_500s_when_store_raises(tmp_path, monkeypatch):
     def _boom(_p):
         raise RuntimeError("cannot open db")
 
-    monkeypatch.setattr(bot_mod, "DataStore", _boom)
+    monkeypatch.setattr(bot_mod, "open_store", _boom)
     app = _make_app(path, db_path=db)
     resp = app.test_client().get("/bot/signals")
     assert resp.status_code == 200
@@ -325,9 +325,9 @@ def test_global_state_disabled_has_no_error_and_no_db_access(tmp_path, monkeypat
     db.touch()
 
     def _should_not_be_called(_p):
-        raise AssertionError("DataStore skal ikke åpnes når blackout er av")
+        raise AssertionError("databasen skal ikke åpnes når blackout er av")
 
-    monkeypatch.setattr(bot_mod, "DataStore", _should_not_be_called)
+    monkeypatch.setattr(bot_mod, "open_store", _should_not_be_called)
     app = _make_app(path, db_path=db, event_blackout_enabled=False)
     gs = app.test_client().get("/bot/signals").get_json()["global_state"]
     assert gs["event_blackout"] == {}

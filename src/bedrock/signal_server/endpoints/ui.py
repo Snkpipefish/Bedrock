@@ -45,6 +45,7 @@ import pandas as pd
 from flask import Blueprint, Response, abort, current_app, jsonify, send_from_directory
 
 from bedrock.signal_server.config import ServerConfig
+from bedrock.signal_server.database import open_store
 from bedrock.signal_server.file_watcher import FileEvent
 
 log = logging.getLogger("bedrock.signal_server.ui")
@@ -709,10 +710,8 @@ def news_intel() -> Response:
 
     from flask import jsonify, request
 
-    from bedrock.data.store import DataStore
-
     cfg = _config()
-    store = DataStore(cfg.db_path)
+    store = open_store(cfg.db_path)
 
     days_str = request.args.get("days", "7")
     limit_str = request.args.get("limit", "60")
@@ -817,10 +816,8 @@ def crypto_sentiment() -> Response:
 
     from flask import jsonify, request
 
-    from bedrock.data.store import DataStore
-
     cfg = _config()
-    store = DataStore(cfg.db_path)
+    store = open_store(cfg.db_path)
 
     history_str = request.args.get("history_days", "30")
     try:
@@ -1091,13 +1088,11 @@ def agri_weather() -> Response:
     """
     from datetime import datetime
 
-    from bedrock.data.store import DataStore
-
     cfg = _config()
     now = datetime.now(timezone.utc)
 
     try:
-        store = DataStore(cfg.db_path)
+        store = open_store(cfg.db_path)
         with store._connect() as con:
             con.execute("PRAGMA query_only = 1")
 
@@ -1209,13 +1204,11 @@ def risk_indicators() -> Response:
     """
     from datetime import datetime
 
-    from bedrock.data.store import DataStore
-
     cfg = _config()
     now = datetime.now(timezone.utc)
 
     try:
-        store = DataStore(cfg.db_path)
+        store = open_store(cfg.db_path)
         # Hent siste verdi per series_id i fundamentals (én rundtur).
         with store._connect() as con:
             con.execute("PRAGMA query_only = 1")
@@ -1479,7 +1472,6 @@ def pipeline_health() -> Response:
         load_fetch_config,
         status_report,
     )
-    from bedrock.data.store import DataStore
 
     cfg = _config()
     now = datetime.now(timezone.utc)
@@ -1504,7 +1496,7 @@ def pipeline_health() -> Response:
         )
 
     try:
-        store = DataStore(cfg.db_path)
+        store = open_store(cfg.db_path)
         statuses = status_report(fetch_cfg, store, now=now)
     except Exception as exc:
         log.warning("[UI] pipeline_health db-feil: %s", exc)

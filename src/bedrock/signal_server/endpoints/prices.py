@@ -23,6 +23,7 @@ from pydantic import ValidationError
 
 from bedrock.data.store import DataStore
 from bedrock.signal_server.config import ServerConfig
+from bedrock.signal_server.database import open_store
 from bedrock.signal_server.schemas import PushPricesRequest
 
 prices_bp = Blueprint("prices", __name__)
@@ -33,13 +34,7 @@ def _get_config() -> ServerConfig:
 
 
 def _get_store() -> DataStore:
-    """Åpner DataStore mot cfg.db_path. Fersk instans per request.
-
-    SQLite-tilkoblinger er rimelige å opprette; ingen grunn til
-    pooling her. Thread-safety diskuteres senere hvis Flask skal
-    kjøres multi-worker.
-    """
-    return DataStore(_get_config().db_path)
+    return open_store(_get_config().db_path)
 
 
 @prices_bp.post("/push-prices")
