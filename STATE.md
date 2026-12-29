@@ -2,6 +2,86 @@
 
 ## Session log (most recent first)
 
+### 2026-12-29 (c) — nettsiden: åpne sider stenger ikke boten ute, beløpene er kroner
+
+**Hva:** Operatør sa «Ja, rett dem» om de fire feilene på nettsiden under
+«Funnet, ikke rettet» i (b). Kalenderfeilen derfra er også rettet i serveren
+(nyhetsstoppen), og fire nye som dukket opp underveis (merket «ny»). De tre andre
+punktene i (b) gjenstår. Koden i boten og handelsloggen er ikke rørt.
+
+- **Åpne sider** (`60b4a35`). Serveren har 16 tråder, og høyst fire åpne sider får
+  holde på en (`threads`, `max_live_pages`). Den femte henter setupene selv og
+  prøver igjen etter ett minutt. Med 24 sider åpne får boten svar på under
+  0,1 s. Laster alle alt samtidig, tar det rundt 0,4 s, og 2,3 s på det verste.
+  Før sto den uten svar ved fire.
+- **Nyhetsstoppen** (`0b5ab42`). Serveren åpnet databasen på nytt ved hver
+  forespørsel, og det krever skrivelåsen. Holdt et annet program på den, fikk
+  boten setupene uten nyhetsstoppen: 14. des kl. 00:07 og 25. des kl. 09:58, to
+  ganger hver, ingen ordrer de dagene. Nå åpnes den én gang, og er den opptatt
+  akkurat da, leses tabellene som de er.
+- **Åpne filer, ny** (`0b5ab42`). sqlite3 lukker ikke tilkoblingen når
+  `with`-blokken er ferdig. Med 16 tråder gikk en prøvekopi tom for filnumre
+  under full last og stoppet. Serveren lukker dem nå selv.
+- **Kroner** (`11c1801`). Total PnL, Handelslogg, dagens tap og widgeten står i NOK.
+  183 handler fra 4. mai til 3. september har bare botens anslag i USD. De er
+  merket og utenfor summen. Totalen er −35 174,62 NOK. Siden viste −36 965,67 «USD».
+- **Siste trade** (`13149e6`) leser `signal_log.json` og viser den som ble lukket
+  sist, ikke den som ble åpnet sist.
+- **Åpne handler, ny** (`e28bd12`). Siden henter de 100 nyeste og manglet USDJPY fra
+  27. september. Åpne handler er nå alltid med.
+- **Daglig sjekk** (`75d1ab1`). `pipeline_log_errors` og `agri_tp_override` er borte.
+  Den nye, `failed_jobs`, er rød når en jobb feilet sist den kjørte. Spilt av mot
+  loggen er den rød 27.–29. nov, da rapporten var grønn, og 2.–19. des, da den
+  månedlige værjobben sto.
+- **Dagens beslutninger, ny** (`0597148`). Panelet hadde en fast liste og manglet 137
+  avslag siden 9. nov. Nå telles alle, og «åpnet» er handler boten har ført i
+  handelsloggen. Stopper tapsgrensen boten, står det i widgeten. Panelet følger
+  botens døgn (fra kl. 01 om vinteren).
+- **Runbooken, ny** (`23b4a53`). `bedrock kill` og `bedrock resume` finnes ikke. Den
+  sier nå `systemctl --user stop bedrock-bot`.
+- **CI** (`07e4abd`) kjører `tests/web`, som nå også ser på det sidene viser.
+
+**Kontroll:** sju uavhengige gjennomganger i to runder, hver med én til som prøvde
+å motbevise funnene. Til slutt leste to de siste endringene og tekstene.
+4 608 tester grønne, og 47 av 47 plantede feil avslørt.
+
+**Omstart** av `bedrock-server` kl. 22:11:59, etter ja fra operatør. Den var nede
+i ett sekund. Boten gikk videre uten omstart (samme prosess siden 17:21:49), hentet
+fra den nye serveren kl. 22:12:19 og har ikke logget feil. Setupene er de samme som
+før. Med tolv sider åpne mot den ekte serveren fikk den svar på 11 ms, og fire av
+sidene fikk en tråd. Den daglige sjekken er kjørt på nytt av systemet og ser alle
+36 jobbene, også brukerens. GitHub-kontrollen er grønn.
+
+**Funnet, ikke rettet:**
+- Boten henter setupene i samme tråd som alt annet. Henger serveren, står den
+  stille i opptil 47 s per runde. Ingen tidsavbrudd i loggen siden 9. nov.
+- Boten skriver COOLDOWN, SAMME-RETNING og RE-ENTRY-PAUSE bare første gang etter
+  oppstart. Dagen etter viser panelet dem ikke, selv om sperren står.
+  Tapsgrensen skriver den bare én gang per dag. Passeres den to ganger, mangler
+  beskjeden i widgeten den andre gangen.
+- Boten leser saldoen bare ved innlogging. GBPUSD i kveld ble regnet av
+  435 266 NOK, ikke ca. 449 221 etter gevinsten på GOLD.
+- `bedrock signals-all` avslutter uten feil også når noen instrumenter feiler.
+  Tallet står i `n_instruments_failed` i `data/signals_bot.json.last_run.json`,
+  men den daglige sjekken leser det ikke. Har ikke skjedd på 1 097 kjøringer.
+- `bedrock-signals-all` finnes både hos bruker og system, begge kl. 03:30. De
+  kolliderte 16. og 27. nov, og da blir den daglige sjekken rød.
+- Våkner PC-en etter 06:30, går den daglige sjekken i samme sekund som henterne
+  og melder `news_intel` som for gammel (28. des). `stale_hours` på 24–30 i
+  `fetch.yaml` retter det (14 nå).
+- Den daglige sjekken ser ikke om serveren krasjer, og en jobb som henger, har
+  ingen tidsgrense (`TimeoutStartSec`).
+- Fire skript og to logglinjer i `exit.py` skriver $ eller USD om kroner:
+  `analyze_capital_requirement.py`, `analyze_r_multiples.py`,
+  `merge_duplicate_log_entries.py` og `analyze_broker_costs.py`. I det siste er
+  swap også ca. 100 ganger for høy.
+- To oljehandler fra 16. juni (16797983 og 16797048) står med halvt resultat i
+  loggen. `scripts/backfill_lost_close_pnl.py` retter dem når boten likevel står.
+- PLAN.md beskriver fortsatt `bedrock kill` og de gamle sjekkene.
+
+**Neste:** les skyggen første gang rundt 5. januar (kommandoene står i
+innlegget om trinn 3). Byttet avgjøres tidligst rundt 11. januar.
+
 ### 2026-12-29 (b) — boten startet på nytt: råvaresperren tettet, skyggen i gang
 
 **Hva:** Operatør sa «Rett og start». To rettinger er på main, og boten kjører
@@ -83,20 +163,12 @@ false` og starte på nytt.
   feiler.
 - Klarer ikke signal-serveren å lese kalenderen, sender den en tom kalender og
   `event_blackout_error`. Boten leser ikke feltet og handler videre. Fire
-  ganger siden 9. nov, uten ordrer de dagene.
+  ganger siden 9. nov, uten ordrer de dagene. Årsaken er rettet i (c), men boten
+  leser fortsatt ikke feltet.
 - Skjermvarselet ser bare etter `[RECONCILE]`. Får boten ingen kurser, logger
   den inn på nytt omtrent hvert femte minutt uten at varselet slår ut.
-- **Fire åpne nettsider stopper boten.** Hver åpen side holder på én av de fire
-  trådene til `bedrock-server` (strømmen `/api/ui/events`, `threads=4` i
-  `cli/server.py`). Prøvd på en kopi: med tre sider åpne får boten setupene på
-  under 50 ms, med fire får den tidsavbrudd. Boten henter i samme tråd som alt
-  annet, så den kan stå stille i opptil 47 s per runde. Ingen tidsavbrudd i
-  loggen siden 9. nov.
-- Nettsiden, fanen Datakilder: «Siste trade» er alltid tom, for den leser
-  `data/bot/trade_log.jsonl`, som ingen skriver (boten skriver
-  `signal_log.json`). To av de fire daglige sjekkene (`pipeline_log_errors` og
-  `agri_tp_override`) leser filer som ikke finnes, og er derfor alltid grønne.
-- Nettsiden viser NOK som USD: PnL i Handelslogg og dagens tap i Datakilder.
+- Fire feil på nettsiden, blant dem at fire åpne sider stoppet boten. Rettet i
+  (c).
 
 **Neste:** les skyggen første gang rundt 5. januar (kommandoene står i
 innlegget under). Byttet avgjøres tidligst rundt 11. januar.
@@ -1991,8 +2063,9 @@ Verifikasjon: pyright 0/0, ruff clean, **pytest 2929/2929 grønt** (5 min).
   90 % [−0,18, +0,30]; dagens regler (fra 9. nov) +2,95R på 23,
   90 % [−0,42, +0,75].
   Loggen stemmer med kontoen på øret fra 9. nov. Risiko per handel
-  0,5 / 0,25 / 0,125 % (`36d9b30`). Etter dette er to handler lukket: US100
-  28. des (ca. −1,05R) og SILVER 29. des (ca. −1R), konto 435 266,14 NOK.
+  0,5 / 0,25 / 0,125 % (`36d9b30`). Etter dette er tre handler lukket: US100
+  28. des (ca. −1,05R), SILVER 29. des (ca. −1R) og GOLD 29. des (+3,3R),
+  konto ca. 449 221 NOK.
 - **Bot (2026-12-29):** trinn 1 og 2 i tiltakslista, de tre
   T1-rettingene (`ead29ed`, `a2caa9a`, `3be6a4c`), de tre
   trail-rettingene (`ee1768e`, `8a3ecf7`, `6ad030c`), vakten mot gammel
@@ -2019,9 +2092,11 @@ Verifikasjon: pyright 0/0, ruff clean, **pytest 2929/2929 grønt** (5 min).
 - **Drift (2026-12-21):** Comtrade-henteren skrevet om til ett kall per
   måned etter API-endring hos UN (`0291e37`); data til og med aug 2026.
   Ferskhets-terskler rettet for USDA PSD og ENSO, og `crop_progress`
-  måles kun mai–nov via nytt `active_months`-felt (`0094951`). Monitor
-  OK ved manuell kjøring. `bedrock-server` startet på nytt 29. des kl.
-  18:10:21, og pipeline-helse-panelet i UI virker igjen.
+  måles kun mai–nov via nytt `active_months`-felt (`0094951`).
+- **Nettsiden (2026-12-29):** beløpene er i NOK, og åpne sider kan ikke lenger
+  stenge boten ute. `bedrock-server` kjører `07e4abd` (startet 29. des kl.
+  22:11:59). Den daglige sjekken har tre punkter: ferske data, jobber som feilet
+  sist de kjørte, og om boten går.
 - **Drift (2026-11-24):** boten var død 11.–24. nov (exit 78) fordi
   Regnbue (`~/prosjekter/setups`) fornyet de delte cTrader-tokenene i
   `secrets.env` og dermed drepte botens in-memory-tokens. Restartet;
@@ -2593,9 +2668,10 @@ ferdig og 12.6-rebalansering er gjort.
 
 ### Session 2026-12-29 — trinn 3
 
-- **Skal feilene på nettsiden rettes?** Viktigst: fire åpne sider stopper
-  boten. Krever ny omstart av `bedrock-server`. Listen står under «Funnet,
-  ikke rettet» 29. des (b).
+- **To like nattkjøringer av setupene.** `bedrock-signals-all` finnes både som
+  brukertjeneste og systemtjeneste, begge kl. 03:30. De kolliderte 16. og
+  27. nov, og da blir den daglige sjekken rød. Slå av den ene med
+  `systemctl --user disable --now bedrock-signals-all.timer`?
 - **Grensen for råvarer (spread på 0,40 × ATR):** smaleste målte spread er
   0,71, så med tett sperre handles råvarer i praksis aldri. Anbefalt: la den
   stå. En råvarehandel i MAKRO koster 0,19–0,39R i spread.
@@ -2817,6 +2893,9 @@ ferdig og 12.6-rebalansering er gjort.
     `_YAML_TO_ENUM`/`_ENUM_TO_YAML` i `signals.py`. CLI og web-UI
     bruker orchestrator-API-et direkte uten å kjenne til mappingen.
   - Brytes kun med ADR.
+- **Signal-serveren åpner databasen med `open_store`** (29. des 2026), aldri med
+  `DataStore(...)` rett i et endepunkt. Åpningen krever skrivelåsen, og sqlite3
+  lukker ikke tilkoblingene selv.
 
 ---
 
