@@ -2,6 +2,35 @@
 
 ## Session log (most recent first)
 
+### 2026-12-30 — den gamle systemkopien av nattjobben er slått av
+
+**Hva:** Operatør sa «Slå den av», og kl. 00:42 ble
+`sudo systemctl disable --now bedrock-signals-all.timer` kjørt. Setupene lages nå
+bare av brukerens `bedrock-signals-all`, som før kl. 03:30 mandag til fredag.
+Enhetsfilene ligger igjen i `/etc/systemd/system/`.
+
+**Hvorfor:** De to laget det samme samtidig. Systemkopien (26. april) skrev
+utenom låsen og feed-arkivet, og brukerens feilet 16. og 27. nov. Det er de
+eneste skrivefeilene av den typen hos brukerens jobber siden 9. nov.
+
+**Kontroll:**
+- Brukerens har fullført hver gang siden 14. des. 29. des kl. 15:15 holdt en
+  annen regen låsen og tok bot-feeden i stedet, som den skal.
+- Den daglige sjekken ventet på systemkopien når PC-en hadde sovet over både
+  03:30 og 06:30. Det skjedde 11 ganger siden 9. nov og ga henterne 1–2 minutters
+  forsprang. Nå starter den i det PC-en våkner. Spilt av på nytt ville ingen av de
+  11 blitt feilaktig røde. Det som kan gi falsk rød, er som 28. des: ingen nye
+  saker i `news_intel` på 28 timer.
+- `bedrock-server` ventet også på den når PC-en startet på nytt (76 s 21. des).
+  Nå svarer den med en gang, med setupene fra før. Boten avviser dem når de er
+  for gamle (`horizon_ttl`), som etter dvale.
+
+**Tilbake:** `sudo systemctl enable --now bedrock-signals-all.timer`. Den kjører
+da jobben med en gang.
+
+**Neste:** les skyggen første gang rundt 5. januar (kommandoene står i
+innlegget om trinn 3). Byttet avgjøres tidligst rundt 11. januar.
+
 ### 2026-12-29 (c) — nettsiden: åpne sider stenger ikke boten ute, beløpene er kroner
 
 **Hva:** Operatør sa «Ja, rett dem» om de fire feilene på nettsiden under
@@ -67,7 +96,7 @@ sidene fikk en tråd. Den daglige sjekken er kjørt på nytt av systemet og ser 
 - `bedrock-signals-all` går to ganger hver natt kl. 03:30, som bruker og som
   system. Systemkopien er fra 26. april og skriver utenom låsen og arkivet.
   Brukerens feilet 16. og 27. nov fordi de skrev samtidig, og slikt gjør nå den
-  daglige sjekken rød.
+  daglige sjekken rød. Systemkopien er slått av 30. des.
 - Våkner PC-en etter 06:30, går den daglige sjekken i samme sekund som henterne
   og melder `news_intel` som for gammel (28. des). `stale_hours` på 24–30 i
   `fetch.yaml` retter det (14 nå).
@@ -2432,7 +2461,7 @@ Verifikasjon: pyright 0/0, ruff clean, **pytest 2929/2929 grønt** (5 min).
 - Session 65 lukket — `compare_signals(v1, v2)` + CLI `bedrock backtest compare`. Ny `bedrock/backtest/compare.py` med `CompareReport` (n_signals_v1/v2, n_only_v1/v2, n_common, n_changed, n_score_changed, n_grade_changed/promoted/demoted, n_published_added/removed, n_hit_changed, signal_count_delta, diff_rows) + `DiffRow` (kind only_v1/only_v2/changed). Grade-rangering A+→D; ukjent grade rangeres som verste. Numerisk støy < 1e-9 filtreres. `format_compare_markdown` (max_rows-cappet diff-tabell) + `format_compare_json` (full audit). CLI: `bedrock backtest compare --v1 X.json --v2 Y.json --label-v1 --label-v2 --report markdown|json --output --max-rows`. Mismatch-warnings (instrument/horizon) men ingen exception. 1234/1234 tester (+22 nye).
 - **Branch-modus:** Nivå 1 aktivt for sub-fase 12.5+ (sessions 104-105 commits direkte til main). Nivå 3 (feature-branches + PR) er valgfritt; sub-fase 12.5+ avsluttes med PR-flyt fra evt. session 116.
 - **Blocked:** nei.
-- **Aktive systemd-timere:** 6 system-installerte (calendar_ff [session 105], cot_ice [session 106], signals-all, monitor, compare, server [service]) + 15 user-installerte (prices, cot_disaggregated/legacy, fundamentals, weather, enso, wasde, crop_progress, shipping [session 113], eia_inventories [session 107], comex [session 108], seismic [session 109], cot_euronext [session 110], conab [session 111], unica [session 112]). Sessions 114+115 timers (`news_intel` + `crypto_sentiment`) er ennå ikke generert/installert — kan tas i én batch nå når begge fetchere er på plass.
+- **Aktive systemd-timere:** 5 system-installerte (calendar_ff [session 105], cot_ice [session 106], monitor, compare, server [service]; signals-all går bare som bruker fra 2026-12-30) + 15 user-installerte (prices, cot_disaggregated/legacy, fundamentals, weather, enso, wasde, crop_progress, shipping [session 113], eia_inventories [session 107], comex [session 108], seismic [session 109], cot_euronext [session 110], conab [session 111], unica [session 112]). Sessions 114+115 timers (`news_intel` + `crypto_sentiment`) er ennå ikke generert/installert — kan tas i én batch nå når begge fetchere er på plass.
 - **Instrumenter:** 22 totalt (Gold/Silver/Copper/Platinum metals; CrudeOil/Brent/NaturalGas energy; Corn/Wheat/Soybean grains; Cotton/Sugar/Coffee/Cocoa softs; Nasdaq/SP500 indices; EURUSD/GBPUSD/USDJPY/AUDUSD fx; BTC/ETH crypto).
 - **Drivere:** **42 registrert** (sub-fase 12.6 session 138: −2 dead drop — currency_cross_trend + igc_stocks_change slettet etter 42/44-harvest-bekreftelse. Sub-fase 12.6 session 138: vix_term_ratio droppet fra sp500/nasdaq risk-familien (ikke fra registry — kan bli wired igjen senere). Session 135 D3: +1 — cecafe_export_change. Session 133 D2: +2 — fas_exports, drought_monitor. Session 132 D2: +1 — etf_holdings_change. Session 131 D2: +3 — vix_term_ratio, aaii_extreme, hdd_cdd_anomaly. Session 130 D1 A2: +1 — agsi_storage_pct. Session 129 D1 B1: +4 — yield_diff_10y, credit_spread_change, nfci_change, net_fed_liq_change. Session 128 D1 A4: +2 — positioning_lev_funds_pct, positioning_asset_mgr_pct. Sessions 114+115 var UI-only).
 - **Bedrock-fetchere:** 19 totalt (prices, cot_disaggregated, cot_legacy, fundamentals, weather, enso, wasde, crop_progress, shipping [session 113], calendar_ff [session 105], cot_ice [session 106], eia_inventories [session 107], comex [session 108], seismic [session 109], cot_euronext [session 110], conab [session 111], unica [session 112], news_intel [session 114, UI-only], **crypto_sentiment [session 115, UI-only]**). **Alle 11 fetchere fra § 7.5 er nå portet — Phase A-C ferdig.**
@@ -2670,10 +2699,6 @@ ferdig og 12.6-rebalansering er gjort.
 
 ### Session 2026-12-29 — trinn 3
 
-- **Slå av den gamle systemkopien av nattjobben som lager setupene?**
-  `sudo systemctl disable --now bedrock-signals-all.timer`. Brukerens
-  gjør det samme, under låsen og med arkiv, og går også uten innlogging. Uten
-  systemkopien kan de ikke kollidere.
 - **Grensen for råvarer (spread på 0,40 × ATR):** smaleste målte spread er
   0,71, så med tett sperre handles råvarer i praksis aldri. Anbefalt: la den
   stå. En råvarehandel i MAKRO koster 0,19–0,39R i spread.
