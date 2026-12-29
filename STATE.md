@@ -64,8 +64,10 @@ sidene fikk en tråd. Den daglige sjekken er kjørt på nytt av systemet og ser 
 - `bedrock signals-all` avslutter uten feil også når noen instrumenter feiler.
   Tallet står i `n_instruments_failed` i `data/signals_bot.json.last_run.json`,
   men den daglige sjekken leser det ikke. Har ikke skjedd på 1 097 kjøringer.
-- `bedrock-signals-all` finnes både hos bruker og system, begge kl. 03:30. De
-  kolliderte 16. og 27. nov, og da blir den daglige sjekken rød.
+- `bedrock-signals-all` går to ganger hver natt kl. 03:30, som bruker og som
+  system. Systemkopien er fra 26. april og skriver utenom låsen og arkivet.
+  Brukerens feilet 16. og 27. nov fordi de skrev samtidig, og slikt gjør nå den
+  daglige sjekken rød.
 - Våkner PC-en etter 06:30, går den daglige sjekken i samme sekund som henterne
   og melder `news_intel` som for gammel (28. des). `stale_hours` på 24–30 i
   `fetch.yaml` retter det (14 nå).
@@ -2668,10 +2670,10 @@ ferdig og 12.6-rebalansering er gjort.
 
 ### Session 2026-12-29 — trinn 3
 
-- **To like nattkjøringer av setupene.** `bedrock-signals-all` finnes både som
-  brukertjeneste og systemtjeneste, begge kl. 03:30. De kolliderte 16. og
-  27. nov, og da blir den daglige sjekken rød. Slå av den ene med
-  `systemctl --user disable --now bedrock-signals-all.timer`?
+- **Slå av den gamle systemkopien av nattjobben som lager setupene?**
+  `sudo systemctl disable --now bedrock-signals-all.timer`. Brukerens
+  gjør det samme, under låsen og med arkiv, og går også uten innlogging. Uten
+  systemkopien kan de ikke kollidere.
 - **Grensen for råvarer (spread på 0,40 × ATR):** smaleste målte spread er
   0,71, så med tett sperre handles råvarer i praksis aldri. Anbefalt: la den
   stå. En råvarehandel i MAKRO koster 0,19–0,39R i spread.
