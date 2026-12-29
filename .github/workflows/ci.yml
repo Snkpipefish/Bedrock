@@ -48,5 +48,8 @@ jobs:
       - name: Pytest
         run: uv run pytest -v --tb=short
 
+      - name: Web tests
+        run: node --test tests/web/*.test.mjs
+
       - name: Yamllint
         run: uv run yamllint config/ .github/ .pre-commit-config.yaml .yamllint.yaml
