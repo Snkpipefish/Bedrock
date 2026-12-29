@@ -13,9 +13,20 @@ Stub. Utfylles gradvis etter hvert som pipelinen tas i bruk og incidents dukker 
 ### Pipeline hopper over én kjøring
 
 Sjekk:
-- `data/_meta/pipeline_health.json` — siste vellykkede kjøring
-- `logs/pipeline.log` — siste feil
-- Systemd: `systemctl status bedrock-main.service`
+- `bash ~/bedrock/scripts/session_health.sh` — jobber som har feilet, og dagens sjekk
+- `systemctl --user list-timers 'bedrock-*'` — når jobbene sist kjørte
+- `journalctl --user -u bedrock-<jobb>.service -n 50` — loggen til én jobb
+
+Noen jobber kjører som systemtjenester og er merket «(system)» i sjekken. For dem
+utelates `--user`.
+
+Sjekken er rød til jobben har lyktes gjennom systemd. Start den på nytt når
+feilen er rettet, og lag så en ny rapport:
+
+```bash
+systemctl --user start bedrock-<jobb>.service
+sudo systemctl start bedrock-monitor.service
+```
 
 ### Signal_server svarer ikke
 

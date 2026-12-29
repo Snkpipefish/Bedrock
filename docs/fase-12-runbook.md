@@ -161,8 +161,8 @@ PYTHONPATH=src .venv/bin/python scripts/compare_signals_daily.py \
 
 ## C. Pipeline-monitor
 
-`scripts/monitor_pipeline.py` automatiserer 4 av 5 PLAN § 12.3
-cutover-kriterier.
+`scripts/monitor_pipeline.py` sjekker hver dag at datainnhentingen, jobbene
+og boten virker.
 
 ### C.1 Manuell kjøring
 
@@ -177,63 +177,19 @@ Eksit-kode:
 
 ### C.2 Sjekkene
 
-| Delsjekk | PLAN § 12.3 | OK-kriterium |
-|---|---|---|
-| `fetcher_freshness` | #1 (proxy) | Ingen fetchere er `stale` eller `missing` |
-| `pipeline_log_errors` | #2 | 0 feil-keywords i siste 1000 linjer av `logs/pipeline.log` |
-| `agri_tp_override` | #3 | 0 treff på "agri TP overridden" i siste 5000 linjer av `~/scalp_edge/bot.log` |
-| `signal_diff` | #4 | Andel grade-endringer < 50 % av felles signaler |
-| **Manuelt** | #5 | Inspiser siste 20 publiserte setups (entry, TP, R:R) |
+| Delsjekk | OK-kriterium |
+|---|---|
+| `fetcher_freshness` | Ingen fetchere er `stale` eller `missing` |
+| `failed_jobs` | Ingen bedrock-jobb feilet sist den kjørte (leses fra systemloggen) |
+| `bot_process` | Boten kjører |
+| **Manuelt** | Inspiser siste 20 publiserte setups (entry, TP, R:R) |
 
-### C.3 Som systemd-timer (anbefalt)
+### C.3 Når den kjører
 
-For å kjøre monitoren daglig kl 06:30 lokal tid:
-
-`~/.config/systemd/user/bedrock-monitor.service`
-
-```ini
-[Unit]
-Description=Bedrock parallell-drift monitor
-After=network-online.target
-
-[Service]
-Type=oneshot
-WorkingDirectory=%h/bedrock
-Environment=PYTHONPATH=%h/bedrock/src
-ExecStart=%h/bedrock/.venv/bin/python scripts/monitor_pipeline.py \
-    --report json \
-    --output %h/bedrock/data/_meta/monitor_%Y-%m-%d.json
-StandardOutput=journal
-StandardError=journal
-
-[Install]
-WantedBy=default.target
-```
-
-`~/.config/systemd/user/bedrock-monitor.timer`
-
-```ini
-[Unit]
-Description=Daily bedrock monitor
-
-[Timer]
-OnCalendar=*-*-* 06:30:00
-Persistent=true
-Unit=bedrock-monitor.service
-
-[Install]
-WantedBy=timers.target
-```
-
-Aktiver:
-
-```bash
-systemctl --user daemon-reload
-systemctl --user enable --now bedrock-monitor.timer
-```
-
-(Disse to filene kan auto-genereres fra fetch.yaml-mønsteret hvis
-det blir aktuelt med flere monitor-jobber. Ikke prioritert nå.)
+Systemtjenesten `bedrock-monitor` (`systemd/bedrock-monitor.service` og
+`.timer`) kjører den hver dag kl. 06:30, eller når PC-en er på igjen.
+Rapporten skrives til `data/_meta/monitor_<dato>.json` og vises på nettsiden.
+Kl. 06:40 gir `bedrock-monitor-alert` et varsel på skjermen hvis den er rød.
 
 ---
 
@@ -269,7 +225,6 @@ Etter 2 uker parallell-drift, evaluer:
 - [ ] `compare_signals_daily.py` viser grade-diff < 50 % på felles
       signaler 5 dager på rad
 - [ ] Ingen unexpected exceptions i siste 14 dagers monitor-output
-- [ ] Bot-log viser 0 "agri TP overridden" siste 14 dager
 - [ ] Manuelt review av siste 20 publiserte setups: entry-nivå
       reelt, TP ved reelt nivå, R:R ≥ horisont-min
 

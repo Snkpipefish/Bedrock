@@ -1,4 +1,4 @@
-"""Bedrock parallell-drift pipeline-monitor (PLAN § 12.3).
+"""Bedrocks daglige helsesjekk.
 
 Tynn CLI-wrapper. All logikk i `bedrock.parallel.monitor`.
 
@@ -19,10 +19,8 @@ import sys
 from pathlib import Path
 
 from bedrock.parallel.monitor import (
-    DEFAULT_BOT_LOG,
     DEFAULT_DB,
     DEFAULT_FETCH_YAML,
-    DEFAULT_PIPELINE_LOG,
     format_monitor_json,
     format_monitor_text,
     run_monitor,
@@ -33,18 +31,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fetch-yaml", type=Path, default=DEFAULT_FETCH_YAML)
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
-    parser.add_argument("--pipeline-log", type=Path, default=DEFAULT_PIPELINE_LOG)
-    parser.add_argument("--bot-log", type=Path, default=DEFAULT_BOT_LOG)
     parser.add_argument("--report", choices=("text", "json"), default="text")
     parser.add_argument("--output", type=Path, default=None)
     args = parser.parse_args(argv)
 
-    report = run_monitor(
-        fetch_yaml=args.fetch_yaml,
-        db=args.db,
-        pipeline_log=args.pipeline_log,
-        bot_log=args.bot_log,
-    )
+    report = run_monitor(fetch_yaml=args.fetch_yaml, db=args.db)
 
     text = format_monitor_json(report) if args.report == "json" else format_monitor_text(report)
 

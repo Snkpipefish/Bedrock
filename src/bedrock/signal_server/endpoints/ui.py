@@ -1440,9 +1440,9 @@ def system_health() -> Response:
     """Daglig systemsjekk — siste monitor-rapport.
 
     Leser nyeste `data/_meta/monitor_YYYY-MM-DD.json` (skrevet av
-    `scripts/daily_monitor.py` via systemd-timer). Hver rapport har
+    `scripts/monitor_pipeline.py` via systemd-timer). Hver rapport har
     en `overall_ok`-flagg + en liste med `checks` (fetcher_freshness,
-    pipeline_log_errors, agri_tp_override, signal_diff).
+    failed_jobs, bot_process).
 
     Fraværende meta-katalog → `{"available": False, ...}`. UI viser
     da bare en placeholder-melding.
