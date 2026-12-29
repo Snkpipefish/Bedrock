@@ -86,6 +86,12 @@ false` og starte på nytt.
   ganger siden 9. nov, uten ordrer de dagene.
 - Skjermvarselet ser bare etter `[RECONCILE]`. Får boten ingen kurser, logger
   den inn på nytt omtrent hvert femte minutt uten at varselet slår ut.
+- **Fire åpne nettsider stopper boten.** Hver åpen side holder på én av de fire
+  trådene til `bedrock-server` (strømmen `/api/ui/events`, `threads=4` i
+  `cli/server.py`). Prøvd på en kopi: med tre sider åpne får boten setupene på
+  under 50 ms, med fire får den tidsavbrudd. Boten henter i samme tråd som alt
+  annet, så den kan stå stille i opptil 47 s per runde. Ingen tidsavbrudd i
+  loggen siden 9. nov.
 - Nettsiden, fanen Datakilder: «Siste trade» er alltid tom, for den leser
   `data/bot/trade_log.jsonl`, som ingen skriver (boten skriver
   `signal_log.json`). To av de fire daglige sjekkene (`pipeline_log_errors` og
@@ -2587,6 +2593,9 @@ ferdig og 12.6-rebalansering er gjort.
 
 ### Session 2026-12-29 — trinn 3
 
+- **Skal feilene på nettsiden rettes?** Viktigst: fire åpne sider stopper
+  boten. Krever ny omstart av `bedrock-server`. Listen står under «Funnet,
+  ikke rettet» 29. des (b).
 - **Grensen for råvarer (spread på 0,40 × ATR):** smaleste målte spread er
   0,71, så med tett sperre handles råvarer i praksis aldri. Anbefalt: la den
   stå. En råvarehandel i MAKRO koster 0,19–0,39R i spread.
