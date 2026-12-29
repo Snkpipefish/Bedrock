@@ -444,19 +444,50 @@ def widget_payload() -> Response:
 import re  # noqa: E402
 
 _RE_SETUP_ID = re.compile(r"\b([0-9a-f]{12})\b")
-_RE_HORIZON = re.compile(r"\[(SCALP|SWING|MAKRO)\]")
 _BLOCK_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("sl_spread", re.compile(r"\[SL-SPREAD BLOKKERT\]")),
     ("agri_spread", re.compile(r"\[AGRI\].*(spread for vid|spreaden kan ikke vurderes)")),
     ("agri_session", re.compile(r"\[AGRI\].*utenfor session")),
+    ("agri_positions", re.compile(r"\[AGRI\].*(agri-posisjoner aktive|subgroup)")),
     ("cooldown", re.compile(r"\[COOLDOWN\].*tap")),
-    ("daily_loss", re.compile(r"\[DAGLIG TAP\] Grense passert")),
-    ("usd_conflict", re.compile(r"\[USD-KONFLIKT\]")),
+    ("news", re.compile(r"\[FILTER\].*blackout")),
+    (
+        "order_failed",
+        re.compile(
+            r"\[ORDRE\].*IKKE sendt|\[ORDRE FEIL\] Fjerner|\[LIMIT .*fjerner state"
+            r"|\[ORDRE UTEN SVAR\].*ingen posisjon"
+        ),
+    ),
 ]
+# Boten fører hver posisjon i handelsloggen én gang, også når svaret fra megleren
+# ble borte og den fant posisjonen etterpå.
+_RE_OPENED = re.compile(r"\[TRADE-LOG\] \w+ (åpnet|lagt til via reconcile)")
+_RE_ENTRY_TAG = re.compile(r" bedrock\.bot\.entry: \[([^\]]+)\]")
+# Avslag der boten ikke skriver at den blokkerer.
+_REFUSING_TAGS = {"FILTER", "MONDAY GAP", "ENTRY-GUARD", "FEIL"}
+
+
+def _block_reason(line: str) -> str | None:
+    """Hvorfor boten sa nei, eller None når linja ikke er et avslag.
+
+    Avslag som ikke står i lista, får navnet boten skriver i klammene, f.eks.
+    SAMME-RETNING. Slik telles også en ny sperre i boten, så lenge den skriver
+    at den blokkerer.
+    """
+    for reason, pattern in _BLOCK_PATTERNS:
+        if pattern.search(line):
+            return reason
+    tag = _RE_ENTRY_TAG.search(line)
+    if tag and (tag.group(1) in _REFUSING_TAGS or "blokker" in line.lower()):
+        return tag.group(1).removesuffix(" BLOKKERT")
+    return None
 
 
 def _read_bot_journal_today() -> list[str]:
     """Last dagens bot-journal-linjer via journalctl.
+
+    Dagen er botens, som begynner ved midnatt UTC. Da nullstiller boten også
+    dagens tap.
 
     Bruker `_SYSTEMD_USER_UNIT=bedrock-bot.service`-filter fordi
     server-prosessen kjører som root og må eksplisitt peke på pc-
@@ -470,7 +501,7 @@ def _read_bot_journal_today() -> list[str]:
                 "journalctl",
                 "_SYSTEMD_USER_UNIT=bedrock-bot.service",
                 "--since",
-                "today",
+                f"{_today_utc_iso_date()} 00:00:00 UTC",
                 "--no-pager",
                 "-q",
             ],
@@ -489,14 +520,21 @@ def _read_bot_journal_today() -> list[str]:
 def _parse_decisions(journal_lines: list[str], signals_bot: list[dict]) -> dict[str, Any]:
     """Aggreger journal-linjer til per-setup statistikk.
 
+    Et forsøk begynner med [ALERT], og blir prisen stående i sonen, prøver
+    boten igjen hvert kvarter. Noen avslag gjentar den uten å prøve på nytt, så
+    det samme avslaget telles én gang per forsøk. `opened` er posisjoner
+    boten har ført i handelsloggen.
+
     Returns:
         {
-          "totals": {"alerts": N, "confirmed": N, "blocked": N, "opened": N, "cooldown": N},
+          "totals": {"alerts": N, "confirmed": N, "blocked": N, "opened": N},
           "block_reasons": {"sl_spread": N, "agri_spread": N, ...},
+          "loss_limit_hit": "03:30" når boten har stoppet for dagen, ellers None,
           "per_setup": [
             {"setup_id": "...", "instrument": "Corn", "direction": "sell",
              "horizon": "SWING", "alerts": N, "confirmed": N, "blocked": N,
-             "opened": N, "last_block_reason": "sl_spread", "last_seen": "..."},
+             "opened": N, "last_block_reason": "sl_spread" (etter siste
+             åpning), "last_seen": "..."},
             ...
           ]
         }
@@ -519,8 +557,10 @@ def _parse_decisions(journal_lines: list[str], signals_bot: list[dict]) -> dict[
                 }
 
     per_setup: dict[str, dict] = {}
-    totals = {"alerts": 0, "confirmed": 0, "blocked": 0, "opened": 0, "cooldown": 0}
+    totals = {"alerts": 0, "confirmed": 0, "blocked": 0, "opened": 0}
     block_reasons: dict[str, int] = {}
+    counted: set[tuple[str, str]] = set()
+    loss_limit_hit: str | None = None
 
     def _ensure(sid: str) -> dict:
         if sid not in per_setup:
@@ -536,50 +576,54 @@ def _parse_decisions(journal_lines: list[str], signals_bot: list[dict]) -> dict[
                 "confirmed": 0,
                 "blocked": 0,
                 "opened": 0,
-                "cooldown": 0,
                 "last_block_reason": None,
                 "last_seen": None,
             }
         return per_setup[sid]
 
     for line in journal_lines:
+        # Tidspunktet står først: "May 26 11:30:31 host python[..]: ..."
+        if "[DAGLIG TAP] Grense" in line:
+            loss_limit_hit = loss_limit_hit or line[7:12]
+        elif "[RESET] Daglig tap nullstilt" in line:
+            loss_limit_hit = None
+
         m = _RE_SETUP_ID.search(line)
         if not m:
             continue
         sid = m.group(1)
-        entry = _ensure(sid)
-        # Timestamp i journal-format: "May 26 11:30:31 host python[..]: ..."
-        # Vi tar bare første 15 tegn for "last_seen"
-        if len(line) >= 15:
-            entry["last_seen"] = line[:15]
 
+        reason = None
         if "[ALERT]" in line and "entry_zone" in line:
-            entry["alerts"] += 1
-            totals["alerts"] += 1
+            counter = "alerts"
+            counted = {c for c in counted if c[0] != sid}
+            loss_limit_hit = None  # boten ser ikke etter nye handler når den er stoppet
         elif "[BEKREFTET]" in line and "✅" in line:
-            entry["confirmed"] += 1
-            totals["confirmed"] += 1
-        elif "[ORDRE]" in line and "enheter @" in line:
-            entry["opened"] += 1
-            totals["opened"] += 1
+            counter = "confirmed"
+        elif _RE_OPENED.search(line):
+            counter = "opened"
+        elif (reason := _block_reason(line)) and (sid, reason) not in counted:
+            counter = "blocked"
+            counted.add((sid, reason))
+            block_reasons[reason] = block_reasons.get(reason, 0) + 1
         else:
-            for reason, pat in _BLOCK_PATTERNS:
-                if pat.search(line):
-                    if reason == "cooldown":
-                        entry["cooldown"] += 1
-                        totals["cooldown"] += 1
-                    else:
-                        entry["blocked"] += 1
-                        totals["blocked"] += 1
-                    entry["last_block_reason"] = reason
-                    block_reasons[reason] = block_reasons.get(reason, 0) + 1
-                    break
+            continue
 
-    # Sort: setups med flest alerts først (de "aktive" i dag)
-    rows = sorted(per_setup.values(), key=lambda r: -r["alerts"])
+        entry = _ensure(sid)
+        entry[counter] += 1
+        totals[counter] += 1
+        entry["last_seen"] = line[:15]
+        if reason or counter == "opened":
+            entry["last_block_reason"] = reason
+
+    # Ordrene først, så setupene det har skjedd mest med. Widgeten viser de øverste.
+    rows = sorted(
+        per_setup.values(), key=lambda r: (r["opened"], r["alerts"] + r["blocked"]), reverse=True
+    )
     return {
         "totals": totals,
         "block_reasons": block_reasons,
+        "loss_limit_hit": loss_limit_hit,
         "per_setup": rows,
         "n_setups_seen": len(rows),
     }

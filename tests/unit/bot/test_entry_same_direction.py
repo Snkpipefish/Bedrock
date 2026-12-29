@@ -39,6 +39,7 @@ from bedrock.bot.config import (
 from bedrock.bot.entry import EntryEngine
 from bedrock.bot.safety import SafetyMonitor
 from bedrock.bot.state import Candle, TradePhase, TradeState
+from bedrock.signal_server.endpoints.ui import _parse_decisions
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 BUNDLED_YAML = REPO_ROOT / "config" / "bot.yaml"
@@ -656,6 +657,44 @@ def test_every_rejecting_exit_frees_the_slot(
     assert state not in ctx.states
     assert state.order_sent is False
     assert not any(s.order_sent and s.signal_id == state.signal_id for s in ctx.states)
+
+
+def _order_not_sent(c: _Ctx) -> None:
+    c.client.send_new_order.return_value = None  # kontoen er ikke innlogget
+
+
+@pytest.mark.parametrize(
+    ("instrument", "horizon", "reject"),
+    [
+        *(pytest.param(*r[1:4], id=r[0]) for r in _REJECTIONS),
+        pytest.param("EURUSD", "SWING", _order_not_sent, id="ikke-sendt"),
+    ],
+)
+def test_the_page_counts_every_rejection(
+    safety: SafetyMonitor,
+    config: ReloadableConfig,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    instrument: str,
+    horizon: str,
+    reject: Callable[[_Ctx], None],
+) -> None:
+    """Panelet «Dagens beslutninger» finner avslagene i botens logg. Endrer
+    boten ordlyden, skal det merkes her. Tapsgrensen stopper alle setups på en
+    gang, og vises for seg."""
+    ctx, state = _ctx(instrument, horizon, safety, config, tmp_path, monkeypatch)
+    ctx.sig["id"] = state.signal_id = "f96b6b2db67b"
+    reject(ctx)
+    with caplog.at_level(logging.INFO, logger="bedrock.bot.entry"):
+        ctx.eng._execute_trade_impl(ctx.sig, state, _candle())
+    journal = [
+        f"Dec 29 16:15:00 pc python[1]: 2026-12-29 16:15:00,781 INFO bedrock.bot.entry: {message}"
+        for message in _messages(caplog)
+    ]
+    decisions = _parse_decisions(journal, [])
+    shown = decisions["totals"]["blocked"] + (decisions["loss_limit_hit"] == "16:15")
+    assert (shown, decisions["totals"]["opened"]) == (1, 0), journal
 
 
 def test_gate_function_frees_slot_before_every_return() -> None:

@@ -17,14 +17,18 @@ Dekker:
 from __future__ import annotations
 
 import json
+import subprocess
 from datetime import timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 from flask.testing import FlaskClient
 
 from bedrock.signal_server.app import create_app
 from bedrock.signal_server.config import ServerConfig
+from bedrock.signal_server.endpoints import ui
+from bedrock.signal_server.endpoints.ui import _parse_decisions
 
 
 @pytest.fixture
@@ -1502,3 +1506,151 @@ def test_widget_payload_pnl_today(client: FlaskClient, trade_log_path: Path) -> 
     assert payload["pnl"]["pnl_total_usd"] == pytest.approx(115.50)
     assert payload["pnl"]["currency"] == "NOK"
     assert (payload["pnl"]["pnl_today_left_out"], payload["pnl"]["pnl_total_left_out"]) == (0, 1)
+
+
+# ---------------------------------------------------------------------------
+# Dagens beslutninger: hver gang boten sier nei, skal det telles
+#
+# Avslagene ved ordresending testes med boten selv, i
+# tests/unit/bot/test_entry_same_direction.py, og svarene fra megleren i
+# tests/logical/test_bot_unsent_calls.py. Her er de som kommer før det.
+# ---------------------------------------------------------------------------
+
+_SETUP = "f96b6b2db67b"
+_OTHER_SETUP = "34bfb94ef6e5"
+_IN_ZONE = "[ALERT] {} [SWING] — pris 1262.57000 i entry_zone [1262.13, 1274.43]"
+_CONFIRMED = "[BEKREFTET] {} ✅ (2/2)"
+_FULL = "[AGRI] {} blokkert — 2/2 agri-posisjoner aktive."
+_ORDER = (
+    "[ORDRE] {} | SELL 4168 enheter @ 85.79000 | SL=88.42536 | T1=0.00000 | Risk=1093.38 (0.5%)"
+)
+_FILLED = "[UTFØRT] {} — posisjon #17813474 åpnet (vol=4168 spread=0.1)"
+_IN_THE_LOG = "[TRADE-LOG] {} åpnet"
+
+
+def _journal(message: str, clock: str = "16:15", module: str = "entry") -> str:
+    """En linje slik `journalctl` viser den for boten."""
+    return (
+        f"Dec 29 {clock}:00 pc-probook python[945939]: "
+        f"2026-12-29 {clock}:00,781 INFO bedrock.bot.{module}: {message}"
+    )
+
+
+def _decisions(*messages: str) -> dict[str, Any]:
+    return _parse_decisions([_journal(m) for m in messages], [])
+
+
+# Linjer fra botens logg i november og desember 2026.
+@pytest.mark.parametrize(
+    ("message", "reason"),
+    [
+        (
+            f"[KONFLIKT] {_SETUP} [SWING] buy blokkert — motsatt sell allerede åpen "
+            f"(state {_OTHER_SETUP}). Venter på at motsatt side stenger.",
+            "KONFLIKT",
+        ),
+        (
+            f"[SAMME-RETNING] {_SETUP} [SCALP] sell blokkert — 1/1 sell-posisjon(er) allerede "
+            f"åpen på GBPUSD ({_OTHER_SETUP}/SWING).",
+            "SAMME-RETNING",
+        ),
+        (
+            f"[RE-ENTRY-PAUSE] {_SETUP} [SCALP] US100 buy blokkert — forrige exit "
+            "2026-12-28 07:17 UTC, pause 24t (til 2026-12-29 07:17 UTC).",
+            "RE-ENTRY-PAUSE",
+        ),
+        (
+            f"[COOLDOWN] {_SETUP} [MAKRO] — tap 2026-12-23 20:16 UTC @ 41.01500 (entry nå "
+            "41.69724, toleranse 1.00×ATR=1.31822); blokkerer re-entry til nivået flytter seg.",
+            "cooldown",
+        ),
+        (
+            f"[FILTER] {_SETUP} — event-blackout: CPI m/m + CPI y/y (USD) om 45 min",
+            "news",
+        ),
+        (
+            f"[FILTER] {_SETUP} — utilstrekkelig spread-historikk (3/10 samples). "
+            "Venter på flere spot-events.",
+            "FILTER",
+        ),
+    ],
+)
+def test_decisions_count_refusals_before_the_order(message: str, reason: str) -> None:
+    decisions = _decisions(message)
+    assert decisions["totals"]["blocked"] == 1
+    assert decisions["block_reasons"] == {reason: 1}
+    [row] = decisions["per_setup"]
+    assert (row["setup_id"], row["blocked"], row["last_block_reason"]) == (_SETUP, 1, reason)
+
+
+def test_decisions_do_not_count_other_lines_as_refusals() -> None:
+    decisions = _decisions(
+        _IN_ZONE.format(_SETUP),
+        f"[BEKREFT] {_SETUP} score=2/3 body=✓ wick=✓ ema=✗ (grad=+0.516)",
+        _CONFIRMED.format(_SETUP),
+        _ORDER.format(_SETUP),
+        _FILLED.format(_SETUP),
+        _IN_THE_LOG.format(_SETUP),
+        "[COOLDOWN] Lastet 32 signal_ids med tap (71 nivåer, permanent, maks 90d); droppet 338.",
+    )
+    assert decisions["totals"] == {"alerts": 1, "confirmed": 1, "blocked": 0, "opened": 1}
+    assert decisions["loss_limit_hit"] is None
+
+
+def test_decisions_show_only_a_refusal_that_came_after_the_opening() -> None:
+    refused, opened = _FULL.format(_SETUP), _IN_THE_LOG.format(_SETUP)
+    [row] = _decisions(refused, opened)["per_setup"]
+    assert (row["blocked"], row["opened"], row["last_block_reason"]) == (1, 1, None)
+    [row] = _decisions(opened, refused)["per_setup"]
+    assert (row["blocked"], row["opened"], row["last_block_reason"]) == (1, 1, "agri_positions")
+
+
+def test_decisions_count_a_repeated_refusal_once_per_attempt() -> None:
+    """Boten gjentar [KONFLIKT] hvert kvarter. 9. november var 106 av 149 slike."""
+    conflict = f"[KONFLIKT] {_SETUP} [SWING] buy blokkert — motsatt sell allerede åpen"
+    attempt = [t.format(_SETUP) for t in (_IN_ZONE, _CONFIRMED, _FULL)]
+    decisions = _decisions(conflict, conflict, conflict, *attempt, *attempt)
+    assert decisions["block_reasons"] == {"KONFLIKT": 1, "agri_positions": 2}
+
+
+def test_decisions_put_orders_first_and_leave_out_setups_without_any() -> None:
+    """Widgeten viser de seks øverste. Åpne posisjoner uten ny hendelse tok plassen."""
+    decisions = _decisions(
+        f"[TRAIL] {_OTHER_SETUP} flyttet stoppen",
+        *(_FULL.format(f"{n:012x}") for n in range(8)),
+        _IN_THE_LOG.format(_SETUP),
+    )
+    ids = [row["setup_id"] for row in decisions["per_setup"]]
+    assert ids[0] == _SETUP
+    assert len(ids) == 9
+    assert _OTHER_SETUP not in ids
+
+
+def test_decisions_say_when_the_loss_limit_stopped_the_bot() -> None:
+    """Botens dag skifter klokka 01 om vinteren. Da handler den igjen. Starter
+    den på nytt etter det, skriver den ikke [RESET]."""
+    hit = _journal(
+        "[DAGLIG TAP] Grense passert (12725 ≥ 8538) — avviser alle nye signaler resten av dagen.",
+        clock="00:30",
+    )
+    reset = _journal("[RESET] Daglig tap nullstilt for 2026-12-29", clock="01:00", module="safety")
+    assert _parse_decisions([hit], [])["loss_limit_hit"] == "00:30"
+    assert _parse_decisions([hit, reset], [])["loss_limit_hit"] is None
+    trades_again = _journal(_IN_ZONE.format(_SETUP))
+    assert _parse_decisions([hit, trades_again], [])["loss_limit_hit"] is None
+
+
+def test_decisions_are_read_from_the_start_of_the_bots_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Boten som stoppet 3. desember kl. 17:44, sto til kl. 01. Fra midnatt
+    var meldingen borte."""
+    commands: list[list[str]] = []
+
+    def journalctl(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout="en linje\n")
+
+    monkeypatch.setattr(subprocess, "run", journalctl)
+    monkeypatch.setattr(ui, "_today_utc_iso_date", lambda: "2026-12-03")
+    assert ui._read_bot_journal_today() == ["en linje"]
+    [command] = commands
+    assert command[command.index("--since") + 1] == "2026-12-03 00:00:00 UTC"

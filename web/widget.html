@@ -138,6 +138,7 @@
       align-items: center;
     }
     .panel.decisions .summary .stat strong { color: var(--text); }
+    .panel.decisions .summary .stopped { color: var(--red); }
     .decision-list {
       display: flex;
       flex-direction: column;
@@ -146,7 +147,7 @@
     }
     .decision-row {
       display: grid;
-      grid-template-columns: 1fr 70px 60px 60px 60px;
+      grid-template-columns: 1fr 70px 60px 60px 96px;
       gap: 6px;
       align-items: center;
       padding: 4px 6px;
@@ -185,7 +186,6 @@
     .reason-pill.agri-spread { color: var(--amber); }
     .reason-pill.agri-session { color: var(--muted); }
     .reason-pill.cooldown { color: var(--red); }
-    .reason-pill.daily-loss { color: var(--red); }
     .footer {
       display: flex;
       justify-content: space-between;
@@ -259,7 +259,8 @@
           <span class="stat"><strong id="dec-alerts">0</strong> entry-zone-treff</span>
           <span class="stat"><strong id="dec-confirmed">0</strong> bekreftet</span>
           <span class="stat"><strong id="dec-blocked">0</strong> blokkert</span>
-          <span class="stat"><strong id="dec-opened">0</strong> ordrer plassert</span>
+          <span class="stat"><strong id="dec-opened">0</strong> handler åpnet</span>
+          <span class="stopped" id="dec-stopped"></span>
         </div>
         <div class="decision-list" id="dec-list">
           <span class="empty">laster…</span>
@@ -315,9 +316,10 @@
       sl_spread: "SL-SPREAD",
       agri_spread: "AGRI-SPREAD",
       agri_session: "OFF-SESSION",
+      agri_positions: "AGRI-FULLT",
       cooldown: "COOLDOWN",
-      daily_loss: "DAILY-LOSS",
-      usd_conflict: "USD-KONFLIKT",
+      news: "NYHETER",
+      order_failed: "ORDRE FEILET",
     };
 
     function renderDecisions(d) {
@@ -326,19 +328,24 @@
       document.getElementById("dec-confirmed").textContent = totals.confirmed ?? 0;
       document.getElementById("dec-blocked").textContent = totals.blocked ?? 0;
       document.getElementById("dec-opened").textContent = totals.opened ?? 0;
+      document.getElementById("dec-stopped").textContent = d.loss_limit_hit
+        ? `Stoppet kl. ${d.loss_limit_hit}: tapsgrensen for dagen er nådd`
+        : "";
 
       const list = document.getElementById("dec-list");
       const rows = (d.per_setup || []).slice(0, 6);
       if (rows.length === 0) {
-        list.innerHTML = '<span class="empty">ingen entry-aktivitet i dag enda</span>';
+        list.innerHTML = '<span class="empty">ingen nye avgjørelser i dag</span>';
         return;
       }
       list.innerHTML = rows.map(r => {
         const dirCls = r.direction === "buy" ? "buy" : (r.direction === "sell" ? "sell" : "");
         const reasonKey = r.last_block_reason;
-        const reasonHtml = reasonKey
-          ? `<span class="reason-pill ${reasonKey.replace('_','-')}">${escapeHtml(REASON_LABELS[reasonKey] || reasonKey)}</span>`
-          : (r.opened > 0 ? '<span class="reason-pill" style="color:var(--green)">ÅPNET</span>' : '<span class="reason-pill">—</span>');
+        // Står det en grunn etter ÅPNET, ble setupet avvist etter at handelen ble åpnet.
+        const opened = r.opened > 0
+          ? '<span class="reason-pill" style="color:var(--green)">ÅPNET</span>' : '';
+        const refused = reasonKey
+          ? `<span class="reason-pill ${escapeHtml(reasonKey.replace('_','-'))}">${escapeHtml(REASON_LABELS[reasonKey] || reasonKey)}</span>` : '';
         return `
           <div class="decision-row">
             <div class="instr-cell">
@@ -349,7 +356,7 @@
             <span class="count alerts">${r.alerts}× zone</span>
             <span class="count">${r.confirmed}× ✓</span>
             <span class="count blocked">${r.blocked}× ⊘</span>
-            ${reasonHtml}
+            <span>${opened} ${refused || (opened ? '' : '<span class="reason-pill">—</span>')}</span>
           </div>
         `;
       }).join("");

@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import logging
 from collections import deque
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,7 @@ from bedrock.bot.entry import EntryEngine
 from bedrock.bot.exit import ExitEngine
 from bedrock.bot.safety import SafetyMonitor
 from bedrock.bot.state import Candle, TradePhase, TradeState
+from bedrock.signal_server.endpoints.ui import _parse_decisions
 
 SID = 1
 PIP = 0.0001
@@ -706,3 +708,92 @@ def test_window_waiting_for_confirmation_is_not_touched(bot: Bot) -> None:
     bot.exit.on_reconcile(_reconcile())
 
     assert bot.states == [state]
+
+
+# ─────────────────────────────────────────────────────────────
+# Hva nettsiden sier om ordren
+# ─────────────────────────────────────────────────────────────
+
+_SETUP_ID = "f96b6b2db67b"
+
+
+def _filled(bot: Bot) -> None:
+    event = _fill_event(closing=False)
+    event.position.tradeData.label = f"SE-{_SETUP_ID}"
+    bot.exit.on_execution(event)
+
+
+def _rejected(bot: Bot) -> None:
+    event = ProtoOAExecutionEvent()
+    event.executionType = ProtoOAExecutionType.ORDER_REJECTED
+    event.order.tradeData.label = f"SE-{_SETUP_ID}"
+    bot.exit.on_execution(event)
+
+
+def _order_error(bot: Bot) -> None:
+    error = MagicMock()
+    error.errorCode, error.description = "NOT_ENOUGH_MONEY", "not enough money"
+    bot.exit.on_order_error(error)
+
+
+def _broker_has_nothing(bot: Bot) -> None:
+    bot.exit.on_reconcile(_reconcile())
+
+
+def _broker_has_the_position(bot: Bot) -> None:
+    bot.exit.on_reconcile(_reconcile(f"SE-{_SETUP_ID}"))
+
+
+def _on_the_page(caplog: pytest.LogCaptureFixture) -> dict[str, Any]:
+    """Setupets rad i «Dagens beslutninger», lest av det boten har logget."""
+    journal = [
+        f"Dec 29 16:15:00 pc python[1]: 2026-12-29 16:15:00,781 INFO {r.name}: {r.getMessage()}"
+        for r in caplog.records
+    ]
+    [row] = _parse_decisions(journal, [])["per_setup"]
+    return row
+
+
+@pytest.mark.parametrize(
+    ("replies", "opened", "refused"),
+    [
+        pytest.param([_filled], 1, 0, id="fylt"),
+        pytest.param([_rejected], 0, 1, id="avvist"),
+        pytest.param([_order_error], 0, 1, id="ordrefeil"),
+        pytest.param([_broker_has_nothing], 0, 1, id="uten-svar"),
+        pytest.param([_broker_has_the_position], 1, 0, id="uten-svar-men-fylt"),
+        pytest.param(
+            [_broker_has_nothing, _filled, _filled, _broker_has_the_position],
+            1,
+            1,
+            id="fylt-etter-at-boten-ga-opp",
+        ),
+    ],
+)
+def test_the_page_says_what_became_of_the_order(
+    bot: Bot,
+    caplog: pytest.LogCaptureFixture,
+    replies: list[Callable[[Bot], None]],
+    opened: int,
+    refused: int,
+) -> None:
+    """«Dagens beslutninger» teller posisjonene megleren åpnet. En ordre som
+    ikke ble til noe, er et avslag."""
+    with caplog.at_level(logging.INFO):
+        _send_order_and_lose_the_reply(bot, timedelta(minutes=5)).signal_id = _SETUP_ID
+        for reply in replies:
+            reply(bot)
+    row = _on_the_page(caplog)
+    assert (row["opened"], row["blocked"]) == (opened, refused)
+    assert row["last_block_reason"] == (None if opened else "order_failed")
+
+
+def test_the_page_counts_a_position_found_after_a_restart(
+    bot: Bot, config: ReloadableConfig, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Boten ble startet på nytt mellom ordren og svaret."""
+    with caplog.at_level(logging.INFO):
+        _send_order_and_lose_the_reply(bot, timedelta(seconds=5)).signal_id = _SETUP_ID
+        _broker_has_the_position(Bot(config, tmp_path))
+    row = _on_the_page(caplog)
+    assert (row["opened"], row["blocked"]) == (1, 0)
