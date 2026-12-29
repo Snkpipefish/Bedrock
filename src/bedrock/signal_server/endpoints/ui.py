@@ -89,6 +89,46 @@ def _read_trade_log() -> dict[str, Any]:
         return {"entries": [], "last_updated": None}
 
 
+_ESTIMATE_CURRENCY = "USD"
+
+
+def _pnl_currency(pnl: dict[str, Any], account_currency: str) -> str:
+    """Valutaen `pnl_usd` står i. Navnet på feltet er eldre enn kontoen.
+
+    Meglerens tall er i kontoens valuta. De kjennes på `pnl_real`, eller på
+    `gross_profit` når de er etterfylt. Til og med 3. september 2026 førte
+    boten egne anslag i USD, uten å skrive valutaen i loggen.
+    """
+    if pnl.get("pnl_ccy"):
+        return str(pnl["pnl_ccy"])
+    from_broker = pnl.get("pnl_real") or "gross_profit" in pnl
+    return account_currency if from_broker else _ESTIMATE_CURRENCY
+
+
+def _with_pnl_currency(entry: dict[str, Any], account_currency: str) -> dict[str, Any]:
+    """Handelen slik den står i loggen, med `pnl_ccy` fylt inn der den mangler."""
+    pnl = entry.get("pnl")
+    if not pnl:
+        return entry
+    return {**entry, "pnl": {**pnl, "pnl_ccy": _pnl_currency(pnl, account_currency)}}
+
+
+def _sum_pnl(entries: list[dict[str, Any]]) -> tuple[float, int]:
+    """Summen i kontoens valuta, og antall beløp i annen valuta som er utelatt."""
+    account_currency = _config().account_currency
+    total, left_out = 0.0, 0
+    for entry in entries:
+        pnl = entry.get("pnl") or {}
+        amount = pnl.get("pnl_usd")
+        if not isinstance(amount, (int, float)):
+            continue
+        if _pnl_currency(pnl, account_currency) == account_currency:
+            total += amount
+        else:
+            left_out += 1
+    return round(total, 2), left_out
+
+
 # ─────────────────────────────────────────────────────────────
 # Static: index.html + assets
 # ─────────────────────────────────────────────────────────────
@@ -155,7 +195,8 @@ def trade_log() -> Response:
 
     Ingen filtrering i runde 1 — UI-et sorterer/filtrerer klientside.
     Query-param `limit` (heltall) kutter listen til første N entries
-    (entries er allerede nyeste-først fra log-writer).
+    (entries er allerede nyeste-først fra log-writer). `pnl_ccy` fylles
+    inn der loggen mangler den, så UI-et kan vise riktig valuta.
     """
     data = _read_trade_log()
     from flask import request
@@ -169,9 +210,10 @@ def trade_log() -> Response:
                 entries = entries[:limit]
         except ValueError:
             pass  # Ignorer ugyldig limit
+    account_currency = _config().account_currency
     return jsonify(
         {
-            "entries": entries,
+            "entries": [_with_pnl_currency(e, account_currency) for e in entries],
             "last_updated": data["last_updated"],
             "total_count": len(data["entries"]),
         }
@@ -182,8 +224,10 @@ def trade_log() -> Response:
 def trade_log_summary() -> Response:
     """KPI-aggregat over hele trade-loggen.
 
-    Returnerer antall trades, win/loss/managed-fordeling, total PnL i USD,
-    og win-rate. Fersk start → alle null.
+    Returnerer antall trades, win/loss/managed-fordeling, total PnL i
+    kontoens valuta (`currency`) og win-rate. `pnl_left_out` er antall
+    handler som bare har et anslag i USD og ikke er med i summen. Fersk
+    start → alle null.
     """
     data = _read_trade_log()
     entries = data["entries"]
@@ -195,12 +239,7 @@ def trade_log_summary() -> Response:
     losses = sum(1 for e in closed if e.get("result") == "loss")
     managed = sum(1 for e in closed if e.get("result") == "managed")
 
-    total_pnl = 0.0
-    for e in closed:
-        pnl = e.get("pnl") or {}
-        val = pnl.get("pnl_usd")
-        if isinstance(val, (int, float)):
-            total_pnl += val
+    total_pnl, left_out = _sum_pnl(closed)
 
     closed_count = len(closed)
     win_rate = round(wins / closed_count, 3) if closed_count > 0 else 0.0
@@ -213,7 +252,9 @@ def trade_log_summary() -> Response:
             "wins": wins,
             "losses": losses,
             "managed": managed,
-            "total_pnl_usd": round(total_pnl, 2),
+            "total_pnl_usd": total_pnl,
+            "currency": _config().account_currency,
+            "pnl_left_out": left_out,
             "win_rate": win_rate,
             "last_updated": data["last_updated"],
         }
@@ -296,37 +337,20 @@ def _read_widget_pnl_today(trade_log: dict[str, Any]) -> dict[str, Any]:
     today = _today_utc_iso_date()
     entries = trade_log.get("entries", [])
 
-    pnl_today = 0.0
-    closes_today = 0
-    wins_today = 0
-    losses_today = 0
-    for e in entries:
-        closed_at = e.get("closed_at") or ""
-        if not closed_at.startswith(today):
-            continue
-        closes_today += 1
-        if e.get("result") == "win":
-            wins_today += 1
-        elif e.get("result") == "loss":
-            losses_today += 1
-        val = (e.get("pnl") or {}).get("pnl_usd")
-        if isinstance(val, (int, float)):
-            pnl_today += val
-
-    pnl_total = 0.0
-    for e in entries:
-        if not e.get("closed_at"):
-            continue
-        val = (e.get("pnl") or {}).get("pnl_usd")
-        if isinstance(val, (int, float)):
-            pnl_total += val
+    closed = [e for e in entries if e.get("closed_at")]
+    closed_today = [e for e in closed if e["closed_at"].startswith(today)]
+    pnl_today, left_out_today = _sum_pnl(closed_today)
+    pnl_total, left_out_total = _sum_pnl(closed)
 
     return {
-        "pnl_today_usd": round(pnl_today, 2),
-        "closes_today": closes_today,
-        "wins_today": wins_today,
-        "losses_today": losses_today,
-        "pnl_total_usd": round(pnl_total, 2),
+        "currency": _config().account_currency,
+        "pnl_today_usd": pnl_today,
+        "pnl_today_left_out": left_out_today,
+        "closes_today": len(closed_today),
+        "wins_today": sum(1 for e in closed_today if e.get("result") == "win"),
+        "losses_today": sum(1 for e in closed_today if e.get("result") == "loss"),
+        "pnl_total_usd": pnl_total,
+        "pnl_total_left_out": left_out_total,
     }
 
 
@@ -1647,6 +1671,7 @@ def _read_daily_loss(state_dir: Path) -> dict[str, Any]:
     return {
         "date": raw.get("date"),
         "daily_loss": raw.get("daily_loss"),
+        "currency": _config().account_currency,
     }
 
 

@@ -368,7 +368,7 @@ function openTradeModal(entry) {
     <section class="modal-section">
       <h3>PnL</h3>
       <table class="modal-kv">
-        <tr><th>USD</th><td><span class="${pnl.pnl_usd > 0 ? 'pos' : pnl.pnl_usd < 0 ? 'neg' : ''}">${pnl.pnl_usd != null ? (pnl.pnl_usd >= 0 ? '+' : '') + _fmt2(pnl.pnl_usd) : '–'}${pnl.pnl_real ? ' ✓ realisert' : ''}</span></td></tr>
+        <tr><th>${pnl.pnl_ccy || ACCOUNT_CCY}</th><td><span class="${pnl.pnl_usd > 0 ? 'pos' : pnl.pnl_usd < 0 ? 'neg' : ''}">${pnl.pnl_usd != null ? (pnl.pnl_usd >= 0 ? '+' : '') + _fmt2(pnl.pnl_usd) : '–'}${pnl.pnl_real ? ' ✓ realisert' : ''}</span></td></tr>
         ${pnl.pips != null ? `<tr><th>Pips</th><td>${_fmt1(pnl.pips)}</td></tr>` : ''}
         ${pnl.close_price != null ? `<tr><th>Close-pris</th><td>${_fmt5(pnl.close_price)}</td></tr>` : ''}
       </table>
@@ -412,11 +412,16 @@ function fmt(v, digits = 5) {
   return String(v);
 }
 
+// Kontoens valuta. Serveren sier hvilken (loadSkipsloggen).
+let ACCOUNT_CCY = 'NOK';
+
 function fmtPnl(pnl) {
   if (!pnl || pnl.pnl_usd === undefined || pnl.pnl_usd === null) return '–';
   const v = pnl.pnl_usd;
   const cls = v > 0 ? 'pos' : v < 0 ? 'neg' : '';
-  const suffix = pnl.pnl_real ? ' ✓' : '';
+  // Eldre handler har bare et anslag i USD. Da står valutaen ved beløpet.
+  const ccy = pnl.pnl_ccy && pnl.pnl_ccy !== ACCOUNT_CCY ? ` ${pnl.pnl_ccy}` : '';
+  const suffix = ccy + (pnl.pnl_real ? ' ✓' : '');
   return `<span class="${cls}">${v >= 0 ? '+' : ''}${v.toFixed(2)}${suffix}</span>`;
 }
 
@@ -453,6 +458,11 @@ function renderTradeTableFiltered() {
 }
 
 function renderKpi(summary) {
+  ACCOUNT_CCY = summary.currency || ACCOUNT_CCY;
+  document.querySelectorAll('[data-account-ccy]').forEach(el => { el.textContent = ACCOUNT_CCY; });
+  const note = document.getElementById('kpi-pnl-note');
+  if (note) note.textContent = summary.pnl_left_out ? `uten ${summary.pnl_left_out} handler med anslag i USD` : '';
+
   const keys = ['total', 'open', 'wins', 'losses', 'win_rate', 'total_pnl_usd'];
   keys.forEach(k => {
     const el = document.querySelector(`[data-kpi="${k}"]`);
@@ -846,7 +856,7 @@ function renderBotStatus(res) {
 
   const dl = res.daily_loss || {};
   const dlVal = (dl.daily_loss !== null && dl.daily_loss !== undefined)
-    ? '$' + Number(dl.daily_loss).toFixed(2) : '–';
+    ? `${Number(dl.daily_loss).toFixed(2)} ${dl.currency || ACCOUNT_CCY}` : '–';
   const dlDate = dl.date || '–';
 
   const sb = res.signals_bot || {};

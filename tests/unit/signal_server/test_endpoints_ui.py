@@ -306,10 +306,10 @@ def test_summary_counts_results(
     _write_log(
         trade_log_path,
         [
-            {"result": "win", "pnl": {"pnl_usd": 10.0}},
-            {"result": "win", "pnl": {"pnl_usd": 5.5}},
-            {"result": "loss", "pnl": {"pnl_usd": -7.25}},
-            {"result": "managed", "pnl": {"pnl_usd": 0.0}},
+            {"result": "win", "pnl": {"pnl_usd": 10.0, "pnl_ccy": "NOK"}},
+            {"result": "win", "pnl": {"pnl_usd": 5.5, "pnl_ccy": "NOK"}},
+            {"result": "loss", "pnl": {"pnl_usd": -7.25, "pnl_ccy": "NOK"}},
+            {"result": "managed", "pnl": {"pnl_usd": 0.0, "pnl_ccy": "NOK"}},
             {"result": None},  # åpen
         ],
     )
@@ -337,7 +337,7 @@ def test_summary_handles_missing_pnl(
         [
             {"result": "win"},  # ingen pnl-dict
             {"result": "loss", "pnl": {}},  # tom pnl
-            {"result": "win", "pnl": {"pnl_usd": 2.5}},
+            {"result": "win", "pnl": {"pnl_usd": 2.5, "pnl_ccy": "NOK"}},
         ],
     )
     r = client.get("/api/ui/trade_log/summary")
@@ -354,13 +354,61 @@ def test_summary_ignores_non_numeric_pnl(
     _write_log(
         trade_log_path,
         [
-            {"result": "win", "pnl": {"pnl_usd": "not a number"}},
-            {"result": "win", "pnl": {"pnl_usd": 3.0}},
+            {"result": "win", "pnl": {"pnl_usd": "not a number", "pnl_ccy": "NOK"}},
+            {"result": "win", "pnl": {"pnl_usd": 3.0, "pnl_ccy": "NOK"}},
         ],
     )
     r = client.get("/api/ui/trade_log/summary")
     data = r.get_json()
     assert data["total_pnl_usd"] == 3.0
+    assert data["pnl_left_out"] == 0
+
+
+# De fire slagene beløp som finnes i den ekte handelsloggen.
+_FROM_BROKER = {"close_price": 1.08, "pips": -39.2, "pnl_usd": -2164.12, "pnl_real": True}
+_FILLED_IN_LATER = {
+    "backfilled": True,
+    "close_price": 1.09,
+    "commission": 0.0,
+    "gross_profit": 512.4,
+    "pnl_usd": 500.0,
+    "swap": -12.4,
+}
+_WITH_CURRENCY = {**_FROM_BROKER, "pnl_usd": -335.88, "pnl_ccy": "NOK"}
+_OLD_ESTIMATE = {"close_price": 1.07, "pips": 12.0, "pnl_usd": 44.0}
+
+
+def test_summary_adds_only_amounts_in_the_account_currency(
+    client: FlaskClient,
+    trade_log_path: Path,
+) -> None:
+    """Kroner og dollar kan ikke legges sammen (siden gjorde det til 2026-12-29)."""
+    amounts = (_FROM_BROKER, _FILLED_IN_LATER, _WITH_CURRENCY, _OLD_ESTIMATE)
+    _write_log(trade_log_path, [{"result": "loss", "pnl": pnl} for pnl in amounts])
+
+    data = client.get("/api/ui/trade_log/summary").get_json()
+    assert data["total_pnl_usd"] == -2000.0  # -2164,12 + 500 - 335,88
+    assert data["currency"] == "NOK"
+    assert data["pnl_left_out"] == 1
+    assert data["closed"] == 4
+
+
+def test_trade_log_says_which_currency_each_amount_is_in(
+    client: FlaskClient,
+    trade_log_path: Path,
+) -> None:
+    amounts = (_FROM_BROKER, _FILLED_IN_LATER, _WITH_CURRENCY, _OLD_ESTIMATE)
+    _write_log(
+        trade_log_path,
+        [{"result": "loss", "pnl": pnl} for pnl in amounts] + [{"result": None, "pnl": None}],
+    )
+    before = trade_log_path.read_text()
+
+    entries = client.get("/api/ui/trade_log").get_json()["entries"]
+    assert [e["pnl"]["pnl_ccy"] for e in entries[:4]] == ["NOK", "NOK", "NOK", "USD"]
+    assert [e["pnl"]["pnl_usd"] for e in entries[:4]] == [-2164.12, 500.0, -335.88, 44.0]
+    assert entries[4]["pnl"] is None
+    assert trade_log_path.read_text() == before
 
 
 # ─────────────────────────────────────────────────────────────
@@ -1409,21 +1457,28 @@ def test_widget_payload_pnl_today(client: FlaskClient, trade_log_path: Path) -> 
                         "closed_at": f"{today} 14:30 timezone.utc",
                         "result": "win",
                         "signal": {"instrument": "EURUSD", "direction": "buy"},
-                        "pnl": {"pnl_usd": 25.50},
+                        "pnl": {"pnl_usd": 25.50, "pnl_ccy": "NOK"},
                     },
                     {
                         "timestamp": f"{today} 10:00 timezone.utc",
                         "closed_at": f"{today} 15:00 timezone.utc",
                         "result": "loss",
                         "signal": {"instrument": "GOLD", "direction": "sell"},
-                        "pnl": {"pnl_usd": -10.0},
+                        "pnl": {"pnl_usd": -10.0, "pnl_ccy": "NOK"},
                     },
                     {
                         "timestamp": "2025-01-01 10:00 timezone.utc",
                         "closed_at": "2025-01-01 12:00 timezone.utc",
                         "result": "win",
                         "signal": {"instrument": "SILVER", "direction": "buy"},
-                        "pnl": {"pnl_usd": 100.0},
+                        "pnl": {"pnl_usd": 100.0, "pnl_real": True},
+                    },
+                    {
+                        "timestamp": "2025-01-01 09:00 timezone.utc",
+                        "closed_at": "2025-01-01 11:00 timezone.utc",
+                        "result": "win",
+                        "signal": {"instrument": "SILVER", "direction": "buy"},
+                        "pnl": {"pnl_usd": 7.0},  # eldre anslag i USD
                     },
                 ],
                 "last_updated": f"{today} 15:00 timezone.utc",
@@ -1437,3 +1492,5 @@ def test_widget_payload_pnl_today(client: FlaskClient, trade_log_path: Path) -> 
     assert payload["pnl"]["wins_today"] == 1
     assert payload["pnl"]["losses_today"] == 1
     assert payload["pnl"]["pnl_total_usd"] == pytest.approx(115.50)
+    assert payload["pnl"]["currency"] == "NOK"
+    assert (payload["pnl"]["pnl_today_left_out"], payload["pnl"]["pnl_total_left_out"]) == (0, 1)

@@ -79,6 +79,8 @@ class ServerConfig(BaseModel):
 
     # UI-fane Skipsloggen (Fase 9 runde 1)
     trade_log_path: Path = Field(default=DEFAULT_TRADE_LOG_PATH)
+    # Kontoens valuta hos megleren. Samme som `account_currency` i boten.
+    account_currency: str = "NOK"
     web_root: Path = Field(default=DEFAULT_WEB_ROOT)
 
     # UI-fane Kartrommet (session 50)

@@ -230,8 +230,8 @@
 
       <div class="panel pnl">
         <span class="label">P&amp;L i dag</span>
-        <span class="value" id="pnl-today">$0.00</span>
-        <span class="sub" id="pnl-sub">total: $0.00</span>
+        <span class="value" id="pnl-today">—</span>
+        <span class="sub" id="pnl-sub">venter på data</span>
       </div>
 
       <div class="panel health">
@@ -275,11 +275,8 @@
 
   <script>
     const POLL_MS = 30_000;
-    const fmtUsd = (v) => {
-      const n = typeof v === "number" ? v : 0;
-      const sign = n >= 0 ? "" : "-";
-      return sign + "$" + Math.abs(n).toFixed(2);
-    };
+    const fmtMoney = (v, ccy) =>
+      (typeof v === "number" ? v : 0).toFixed(2) + " " + (ccy || "NOK");
     const fmtTimeAgo = (iso) => {
       if (!iso) return "—";
       const t = new Date(iso);
@@ -379,13 +376,16 @@
       const pnlEl = document.getElementById("pnl-today");
       const pnlSubEl = document.getElementById("pnl-sub");
       const pnlToday = d.pnl?.pnl_today_usd ?? 0;
-      pnlEl.className = "value " + (pnlToday >= 0 ? "pos" : "neg");
-      pnlEl.textContent = fmtUsd(pnlToday);
+      pnlEl.className = "value " + (pnlToday > 0 ? "pos" : (pnlToday < 0 ? "neg" : ""));
+      pnlEl.textContent = fmtMoney(pnlToday, d.pnl?.currency);
       const closes = d.pnl?.closes_today ?? 0;
       const wins = d.pnl?.wins_today ?? 0;
       const losses = d.pnl?.losses_today ?? 0;
       const total = d.pnl?.pnl_total_usd ?? 0;
-      pnlSubEl.textContent = `${closes} trades i dag (${wins}W/${losses}L) · total ${fmtUsd(total)}`;
+      const without = (n) => (n ? ` (uten ${n} i USD)` : "");
+      pnlSubEl.textContent =
+        `${closes} trades i dag (${wins}W/${losses}L)${without(d.pnl?.pnl_today_left_out)}` +
+        ` · total ${fmtMoney(total, d.pnl?.currency)}${without(d.pnl?.pnl_total_left_out)}`;
 
       // Pipeline-helse
       const hEl = document.getElementById("health-status");

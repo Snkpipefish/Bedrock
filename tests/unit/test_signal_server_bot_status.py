@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
+from bedrock.bot.config import load_bot_config
 from bedrock.signal_server import create_app
 from bedrock.signal_server.config import ServerConfig
 
@@ -87,6 +88,7 @@ def test_bot_status_with_daily_loss_and_trade(client, tmp_path: Path) -> None:
     assert body["service"]["sub_state"] == "running"
     assert body["daily_loss"]["date"] == "2026-05-01"
     assert body["daily_loss"]["daily_loss"] == 42.50
+    assert body["daily_loss"]["currency"] == "NOK"
     assert body["last_trade"]["instrument"] == "GOLD"
     assert body["last_trade"]["direction"] == "sell"
     assert body["last_trade"]["result"] == "T1_HIT"
@@ -118,6 +120,12 @@ def test_bot_status_empty_trade_log(client) -> None:
         resp = c.get("/api/ui/bot_status")
     assert resp.status_code == 200
     assert resp.get_json()["last_trade"] is None
+
+
+def test_page_uses_the_same_account_currency_as_the_bot() -> None:
+    bot_yaml = Path(__file__).parents[2] / "config" / "bot.yaml"
+    sizing = load_bot_config(bot_yaml).reloadable.sizing
+    assert ServerConfig().account_currency == sizing.account_currency
 
 
 def test_bot_status_systemctl_unavailable_no_proc(client) -> None:

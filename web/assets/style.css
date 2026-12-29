@@ -272,6 +272,11 @@ main {
 }
 .kpi-value.pos { color: var(--c-pos); }
 .kpi-value.neg { color: var(--c-neg); }
+.kpi-note {
+  font-size: var(--fs-xs);
+  color: var(--c-ink-faint);
+}
+.kpi-note:empty { display: none; }
 
 /* ─── Trade-tabell ───────────────────────────────────────── */
 .table-wrapper {
