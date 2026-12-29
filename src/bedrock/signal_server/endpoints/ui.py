@@ -45,7 +45,7 @@ import pandas as pd
 from flask import Blueprint, Response, abort, current_app, jsonify, send_from_directory
 
 from bedrock.signal_server.config import ServerConfig
-from bedrock.signal_server.file_watcher import EventBroker, FileEvent
+from bedrock.signal_server.file_watcher import FileEvent
 
 log = logging.getLogger("bedrock.signal_server.ui")
 
@@ -1864,12 +1864,12 @@ def bot_status() -> Response:
 # ─────────────────────────────────────────────────────────────
 
 
-_SSE_KEEPALIVE_SEC = 25.0
-"""Keepalive-interval for SSE-koblinger.
+_SSE_KEEPALIVE_SEC = 5.0
+"""Sekunder mellom livstegnene på en ellers stille SSE-kobling.
 
-Sender en SSE-comment hver N. sek slik at proxier (nginx, cloudflare)
-og waitress sin idle-timeout ikke dropper koblingen mellom faktiske
-events. < 30s er trygg margin mot vanlige defaults."""
+Serveren merker at en side er lukket først når den skriver til den, og det
+tar to-tre livstegn. Imens holder den lukkede siden på plassen sin
+(`max_live_pages`). Med 5 sekunder er den ledig igjen etter 10-15."""
 
 
 def _format_sse(event: FileEvent) -> str:
@@ -1882,7 +1882,7 @@ def _format_sse(event: FileEvent) -> str:
     return f"event: {event.event_type}\ndata: {payload}\n\n"
 
 
-def _sse_stream(broker: EventBroker) -> Iterator[str]:
+def _sse_stream(events: queue.Queue[FileEvent]) -> Iterator[str]:
     """Generator som yielder SSE-messages til klient diskonnekterer.
 
     Sender en initial 'connected'-event slik at klient vet kanalen
@@ -1890,14 +1890,13 @@ def _sse_stream(broker: EventBroker) -> Iterator[str]:
     keepalive-comments sendes selv ved stille perioder.
     """
     yield "event: connected\ndata: {}\n\n"
-    with broker.subscribe() as q:
-        while True:
-            try:
-                event = q.get(timeout=_SSE_KEEPALIVE_SEC)
-            except queue.Empty:
-                yield ": keepalive\n\n"
-                continue
-            yield _format_sse(event)
+    while True:
+        try:
+            event = events.get(timeout=_SSE_KEEPALIVE_SEC)
+        except queue.Empty:
+            yield ": keepalive\n\n"
+            continue
+        yield _format_sse(event)
 
 
 @ui_bp.get("/api/ui/events")
@@ -1912,6 +1911,10 @@ def events_stream() -> Response:
     `bedrock server`-CLI-en. Hvis ikke registrert (test-modus uten
     broker): returner 503 slik at frontend faller tilbake på
     safety-poll.
+
+    Strømmen holder på en tråd så lenge siden er åpen. Er
+    `max_live_pages` sider åpne fra før, får den neste også 503. Boten og
+    alle andre oppslag deler trådene som er igjen.
     """
     broker = current_app.extensions.get("bedrock_event_broker")
     if broker is None:
@@ -1921,7 +1924,16 @@ def events_stream() -> Response:
             mimetype="text/plain",
         )
 
-    response = Response(_sse_stream(broker), mimetype="text/event-stream")
+    subscription = broker.subscribe()
+    if not subscription.open():
+        return Response(
+            "for mange åpne sider: denne oppdateres bare med jevne mellomrom\n",
+            status=503,
+            mimetype="text/plain",
+        )
+
+    response = Response(_sse_stream(subscription.queue), mimetype="text/event-stream")
+    response.call_on_close(subscription.close)
     response.headers["Cache-Control"] = "no-cache"
     response.headers["X-Accel-Buffering"] = "no"  # disable proxy-buffering
     return response

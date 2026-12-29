@@ -103,7 +103,7 @@ def server_cmd(
 
     # Mål 2: SSE-broker + file-watcher for live UI-oppdateringer.
     # Watcher er daemon-tråd så den stopper automatisk med prosessen.
-    broker = EventBroker()
+    broker = EventBroker(max_subscribers=cfg.max_live_pages)
     watcher = FileWatcher(
         broker,
         targets=[
@@ -139,6 +139,6 @@ def server_cmd(
         else:
             # Reduser noise — WSGI-loggene går via Python logging
             logging.getLogger("waitress").setLevel(logging.WARNING)
-            serve(app, host=cfg.host, port=cfg.port, threads=4)
+            serve(app, host=cfg.host, port=cfg.port, threads=cfg.threads)
     else:
         app.run(host=cfg.host, port=cfg.port, debug=False)

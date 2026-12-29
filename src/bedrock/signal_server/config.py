@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 DEFAULT_PORT = 5100
 DEFAULT_HOST = "127.0.0.1"
@@ -39,6 +39,15 @@ class ServerConfig(BaseModel):
 
     host: str = DEFAULT_HOST
     port: int = DEFAULT_PORT
+
+    # Tråder i serveren, og hvor mange av dem åpne nettsider får holde på.
+    # Hver side som er åpen, opptar én tråd (/api/ui/events). Får sidene
+    # alle, svarer ikke serveren boten, og boten står stille mens den
+    # venter. Med 4 tråder og ingen grense skjedde det ved fire åpne sider
+    # (2026-12-29). Grensen er også lavere enn de 6 forbindelsene en
+    # nettleser holder til samme server. Ellers får ikke sidene hentet data.
+    threads: int = Field(default=16, ge=2)
+    max_live_pages: int = Field(default=4, ge=1)
 
     # Data-paths (senere endepunkter leser/skriver her)
     data_root: Path = Field(default=DEFAULT_DATA_ROOT)
@@ -111,6 +120,15 @@ class ServerConfig(BaseModel):
     # Feature-flagge (sanity-check for at vi er i bedrock-versjonen,
     # ikke i gammel scalp_edge)
     server_name: str = "bedrock-signal-server"
+
+    @model_validator(mode="after")
+    def _leave_threads_for_the_bot(self) -> ServerConfig:
+        if self.max_live_pages >= self.threads:
+            raise ValueError(
+                f"max_live_pages ({self.max_live_pages}) må være mindre enn "
+                f"threads ({self.threads}), ellers kan åpne nettsider stenge boten ute"
+            )
+        return self
 
 
 def load_from_env(env: dict[str, str] | None = None) -> ServerConfig:

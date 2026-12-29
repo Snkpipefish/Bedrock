@@ -10,6 +10,7 @@
 // Bumpet ned fra 5 min 2026-05-06 etter operatør ønsket oftere
 // oppdatering av åpne/lukkede posisjoner i Handelslogg-fanen.
 const SAFETY_POLL_INTERVAL_MS = 30_000;
+const LIVE_RETRY_MS = 60_000;
 
 // ─── Tab-navigasjon ───────────────────────────────────────────
 document.querySelectorAll('.tab').forEach(btn => {
@@ -1458,18 +1459,23 @@ function _setupLiveEvents() {
   es.addEventListener('trade_log_changed', () => {
     loadSkipsloggen();
   });
-  es.addEventListener('signals_changed', () => {
+  const reloadSetups = () => {
     // Re-last bare faner som faktisk leser signals*.json. Lazy-load
     // håndterer at brukere som er på andre faner ikke fetcher unødig.
     const activeTab = document.querySelector('.tab.active')?.dataset.tab;
     if (activeTab === 'financial')      loadFinancialSetups();
     else if (activeTab === 'agri')      loadAgriSetups();
     else if (activeTab === 'skipsloggen') loadSkipsloggen();
-  });
+  };
+  es.addEventListener('signals_changed', reloadSetups);
   es.onerror = () => {
-    // EventSource reconnecter selv. Logger kun for synlighet i devtools.
+    // Brudd kobler EventSource opp igjen selv. Blir siden avvist (503, for
+    // mange åpne sider), gir den opp. Da henter vi setupene selv og prøver
+    // på nytt om litt.
     if (es.readyState === EventSource.CLOSED) {
-      console.warn('[live-events] SSE-kobling lukket, browser reconnecter');
+      console.warn('[live-events] ingen SSE-kobling, prøver igjen om et minutt');
+      reloadSetups();
+      setTimeout(_setupLiveEvents, LIVE_RETRY_MS);
     }
   };
 }

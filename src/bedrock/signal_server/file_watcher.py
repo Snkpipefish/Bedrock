@@ -44,20 +44,21 @@ class EventBroker:
         broker = EventBroker()
         broker.publish(FileEvent(...))  # fra watcher-tråd
         # I SSE-endpoint:
-        with broker.subscribe() as q:
-            while True:
-                event = q.get(timeout=...)
-                yield format_sse(event)
+        subscription = broker.subscribe()
+        if subscription.open():
+            event = subscription.queue.get(timeout=...)
+            ...
+            subscription.close()  # når siden lukkes
 
-    `subscribe()` returnerer en context manager som registrerer en kø
-    ved `__enter__` og av-registrerer ved `__exit__` — sikrer ingen
-    lekkede køer ved client-disconnect.
+    `max_subscribers` setter hvor mange køer som kan være åpne samtidig.
+    None = ingen grense.
     """
 
-    def __init__(self, *, max_queue_size: int = 100) -> None:
+    def __init__(self, *, max_queue_size: int = 100, max_subscribers: int | None = None) -> None:
         self._subscribers: set[queue.Queue[FileEvent]] = set()
         self._lock = threading.Lock()
         self._max_queue_size = max_queue_size
+        self._max_subscribers = max_subscribers
 
     def publish(self, event: FileEvent) -> None:
         """Send event til alle aktive subscribers. Drop på full kø.
@@ -74,12 +75,18 @@ class EventBroker:
                 _log.warning("event-queue full, dropping event for slow subscriber")
 
     def subscribe(self) -> _Subscription:
-        """Returner context manager som gir en dedikert kø."""
+        """En dedikert kø. Den får meldinger fra den er åpnet til den lukkes."""
         return _Subscription(self)
 
-    def _register(self, q: queue.Queue[FileEvent]) -> None:
+    def _register(self, q: queue.Queue[FileEvent]) -> bool:
         with self._lock:
-            self._subscribers.add(q)
+            full = (
+                self._max_subscribers is not None
+                and len(self._subscribers) >= self._max_subscribers
+            )
+            if not full:
+                self._subscribers.add(q)
+            return not full
 
     def _unregister(self, q: queue.Queue[FileEvent]) -> None:
         with self._lock:
@@ -92,18 +99,28 @@ class EventBroker:
 
 
 class _Subscription:
-    """Context manager som registrerer + av-registrerer en kø."""
+    """En kø hos brokeren. Brukes med `with`, eller med `open()` og `close()`
+    når den som åpner, ikke er den som lukker."""
 
     def __init__(self, broker: EventBroker) -> None:
         self._broker = broker
         self.queue: queue.Queue[FileEvent] = queue.Queue(maxsize=broker._max_queue_size)
 
+    def open(self) -> bool:
+        """Registrer køen. False når alle plassene er tatt."""
+        return self._broker._register(self.queue)
+
+    def close(self) -> None:
+        """Gi fra deg plassen. Kan kalles flere ganger."""
+        self._broker._unregister(self.queue)
+
     def __enter__(self) -> queue.Queue[FileEvent]:
-        self._broker._register(self.queue)
+        if not self.open():
+            raise RuntimeError("alle plassene hos EventBroker er tatt")
         return self.queue
 
     def __exit__(self, *_exc: object) -> None:
-        self._broker._unregister(self.queue)
+        self.close()
 
 
 @dataclass(frozen=True)
