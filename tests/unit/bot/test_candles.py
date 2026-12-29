@@ -15,6 +15,7 @@ import pytest
 from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOASpotEvent
 
 from bedrock.bot.candles import (
+    PERIOD_MINUTES,
     CandleLog,
     Closed,
     Confirmation,
@@ -117,6 +118,19 @@ def test_quote_without_bars_moves_the_close_of_the_running_candle() -> None:
     assert (bar.high, bar.low, bar.close) == (1.1020, 1.1000, 1.1015)
 
 
+def test_price_counts_for_running_candles_the_message_leaves_out() -> None:
+    """Megleren kan sende bare candlene som endret seg."""
+    candles, feed = LiveCandles(), PriceFeed()
+    _feed(candles, feed, [(0, 1.1000)])
+
+    _feed(candles, feed, [(13, 1.1020), (14, 1.1010)], periods=(M5,))
+    _feed(candles, feed, [(15, 1.3000)], periods=(M5,))  # hører til neste kvarter
+    closed = _feed(candles, feed, [(16, 1.2000)])
+
+    bar = closed[0][M15].candle
+    assert (bar.high, bar.low, bar.close) == (1.1020, 1.1000, 1.1010)
+
+
 def test_close_is_kept_inside_the_bar() -> None:
     """Meldingen har bare ask og en bar, og siste bid er fra før et hopp."""
     event = PriceFeed().message(0, 1.1000, periods=(M15,))
@@ -212,6 +226,11 @@ def test_all_prices_are_counted_whatever_the_message_looks_like(
 
     assert [done.period for done in closed].count(M15) == 2 and len(closed) == 8
     assert [done.seen for done in closed] == [(d.candle.low, d.candle.high) for d in closed]
+    for done in closed:
+        start = done.candle.timestamp.timestamp() / 60 - HOUR
+        bids = [b for minute, b in path if 0 <= minute - start < PERIOD_MINUTES[done.period]]
+        assert done.candle.close == bids[-1]
+        assert done.before == [b for b in bids if b != bids[-1] or len(bids) == 1][-1]
 
 
 def test_price_belongs_to_the_bar_it_came_with_when_the_clock_is_late() -> None:
@@ -267,6 +286,7 @@ def test_late_message_for_the_previous_candle_is_ignored() -> None:
     _feed(candles, PriceFeed(), [(0, 1.1000), (15, 1.1001)])
 
     assert candles.on_spot(late, DIGITS, 1.5, (HOUR + 15) * 60) == []
+    _feed(candles, PriceFeed(), [(14.9, 1.5)], periods=())  # også når kursen kommer alene
     closed = _feed(candles, PriceFeed(), [(30, 1.1002)])
 
     assert closed[0][M15].candle.close == 1.1001

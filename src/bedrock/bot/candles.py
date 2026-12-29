@@ -136,7 +136,8 @@ def sent_at(event: Any) -> float:
 
 @dataclass
 class _Running:
-    """Candlen som pågår. `close` er siste bid så langt, `before` den nest siste."""
+    """Candlen som pågår. `close` er siste bid så langt, og `before` den siste
+    som var ulik den."""
 
     start: int  # minutter siden 1970, slik megleren teller
     open: float
@@ -146,7 +147,8 @@ class _Running:
     before: float
 
     def move(self, bid: float) -> None:
-        self.before, self.close = self.close, bid
+        if bid != self.close:  # samme kurs kan komme i flere meldinger
+            self.before, self.close = self.close, bid
 
     def candle(self) -> Candle:
         return Candle(self.open, self.high, self.low, self.close, 0, bar_start(self.start))
@@ -156,9 +158,9 @@ class _Running:
 class Closed:
     """En candle som nettopp lukket, og det som trengs for å kontrollere den.
 
-    - `before`: kursen før den siste. Kommer en kurs alene rett før den nye
-      candlen, kan den ha blitt regnet med i den gamle, og da er dette riktig
-      close.
+    - `before`: den siste kursen som var ulik close. Kommer en kurs alene rett
+      før den nye candlen, kan den ha blitt regnet med i den gamle, og da er
+      dette riktig close.
     - `seen`: laveste og høyeste bid boten fikk. Når ikke de ut til candlens
       bunn og topp, sender megleren færre kurser enn candlen bygges av, og
       stoppvakten med `close: bid` (`ExitEngine.check_stops`) ser ikke alle.
@@ -202,8 +204,8 @@ class LiveCandles:
     def on_spot(self, event: Any, digits: int, bid: float, now: float) -> list[Closed]:
         """Ta inn én prismelding. `bid` er siste kjente bid, også fra denne
         meldingen, og `now` er når den ble sendt. Returnerer candlene som lukket."""
-        if not event.trendbar and event.HasField("bid"):
-            self._quote_alone(event.symbolId, bid, now)
+        if event.HasField("bid"):
+            self._quote_alone(event.symbolId, bid, now, {bar.period for bar in event.trendbar})
         closed = []
         for bar in event.trendbar:
             if bar.period not in PERIOD_MINUTES:
@@ -246,14 +248,15 @@ class LiveCandles:
             low, high = self._seen[key].get(start, (bid, bid))
             self._seen[key][start] = min(low, bid), max(high, bid)
 
-    def _quote_alone(self, symbol_id: int, bid: float, now: float) -> None:
-        """Kurs uten trendbar: den hører til candlene som pågår nå."""
+    def _quote_alone(self, symbol_id: int, bid: float, now: float, with_bar: set[int]) -> None:
+        """I periodene uten trendbar hører kursen til candlen som pågår nå."""
         for period, minutes in PERIOD_MINUTES.items():
             running = self._running.get((symbol_id, period))
-            if running is None or not running.start * 60 <= now < (running.start + minutes) * 60:
+            if period in with_bar or running is None:
                 continue
-            running.high, running.low = max(running.high, bid), min(running.low, bid)
-            running.move(bid)
+            if running.start * 60 <= now < (running.start + minutes) * 60:
+                running.high, running.low = max(running.high, bid), min(running.low, bid)
+                running.move(bid)
 
 
 def bar_start(minutes: int) -> datetime:
