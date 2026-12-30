@@ -2,6 +2,30 @@
 
 ## Session log (most recent first)
 
+### 2026-12-30 (c) — boten startet på nytt: saldorettelsen er i drift
+
+**Hva:** Operatør sa «Start på nytt». Boten startet kl. 11:07:52 og var inne etter
+tre sekunder. Den kjører nå `0c158f6`: saldoen leses etter hver lukking og minst
+hvert kvarter, og hver melding til megler har sin egen id.
+
+**Kontroll:**
+- Saldoen er 449 220,82 NOK. Boten regnet til da av 435 266,14. Den første
+  størrelsen etterpå (AUDUSD kl. 16:30) fikk 2 246 NOK i risiko, mot 2 176 før.
+  Ordren ble sperret av grensen for valutahandler (`[KORRELASJON]`).
+- Alle fem handlene er tatt over, med samme stopp som før.
+- Ingen logglinjer boten ikke har skrevet før, og ingen som mangler mot de tre
+  forrige startene.
+- Ved første faste avstemming (kl. 11:22:57) gikk spørsmålet om saldoen ut. Det er
+  målt på forbindelsen, for loggen viser saldoen bare når den er ny. Megler svarte:
+  uten svar ville loggen hatt en `[TIDSAVBRUDD]`-linje etter 30 sekunder.
+- PC-en sov 11:30–16:29. Boten var inne igjen 12 sekunder etter at den våknet, med
+  alle fem handlene.
+
+**Se etter:** som i (b), den første lukkingen.
+
+**Neste:** les skyggen første gang rundt 5. januar (kommandoene står i innlegget om
+trinn 3). Byttet avgjøres tidligst rundt 11. januar.
+
 ### 2026-12-30 (b) — boten regner av saldoen den har nå
 
 **Hva:** Operatør sa «Rett saldoen». To rettelser er på main:
@@ -11,7 +35,7 @@
   kunne noen meldinger bli kastet uten spor, også det nye spørsmålet om saldoen
   når boten selv har lukket.
 
-**Boten kjører fortsatt `0f5def8`** og tar rettelsene i bruk ved neste start.
+**Boten** ble startet på nytt med rettelsene kl. 11:07, se (c).
 
 **Hvorfor:** Størrelsen på ordrene og dagsgrensen for tap regnes av saldoen. 9 av
 de 34 ordrene i loggen fra 9. nov til 29. des ble regnet av en gammel saldo, på
@@ -66,9 +90,7 @@ av den gamle saldoen.
   nattjobben kl. 03:30 (mandag til fredag). Kjør den i en egen kopi. Der lager den
   en tom database, og fem tester feiler neste gang om den ikke fjernes fra kopien.
 
-**Neste:** boten startes på nytt når operatør sier ja. Les skyggen første gang
-rundt 5. januar (kommandoene står i innlegget om trinn 3). Byttet avgjøres
-tidligst rundt 11. januar.
+**Neste:** boten startes på nytt når operatør sier ja. Gjort, se (c).
 
 ### 2026-12-30 — den gamle systemkopien av nattjobben er slått av
 
@@ -158,7 +180,7 @@ sidene fikk en tråd. Den daglige sjekken er kjørt på nytt av systemet og ser 
   beskjeden i widgeten den andre gangen.
 - Boten leser saldoen bare ved innlogging. GBPUSD i kveld ble regnet av
   435 266 NOK, ikke ca. 449 221 etter gevinsten på GOLD. Rettet 30. des.
-  (`a06b130`), gjelder fra boten er startet på nytt.
+  (`a06b130`), i drift fra kl. 11:07.
 - `bedrock signals-all` avslutter uten feil også når noen instrumenter feiler.
   Tallet står i `n_instruments_failed` i `data/signals_bot.json.last_run.json`,
   men den daglige sjekken leser det ikke. Har ikke skjedd på 1 097 kjøringer.
@@ -2165,15 +2187,14 @@ Verifikasjon: pyright 0/0, ruff clean, **pytest 2929/2929 grønt** (5 min).
   Loggen stemmer med kontoen på øret fra 9. nov. Risiko per handel
   0,5 / 0,25 / 0,125 % (`36d9b30`). Etter dette er tre handler lukket: US100
   28. des (ca. −1,05R), SILVER 29. des (ca. −1R) og GOLD 29. des (+3,3R),
-  konto ca. 449 221 NOK.
+  konto 449 220,82 NOK (30. des kl. 11:07).
 - **Bot (2026-12-30):** trinn 1 og 2 i tiltakslista, de tre
   T1-rettingene (`ead29ed`, `a2caa9a`, `3be6a4c`), de tre
   trail-rettingene (`ee1768e`, `8a3ecf7`, `6ad030c`), vakten mot gammel
-  bunn (`2cfe21c`) og den tettede spreadsperren for råvarer (`69f2898`) er i
-  drift. Råvarer handles derfor i praksis ikke. Boten kjører `0f5def8`
-  (startet 29. des 17:21:49). Rettelsene av saldoen (`a06b130`) og
-  meldings-id-ene (`0c158f6`) er på main og tas i bruk ved neste start.
-  Skjermvarsel når boten ikke
+  bunn (`2cfe21c`), den tettede spreadsperren for råvarer (`69f2898`) og
+  rettelsene av saldoen (`a06b130`) og meldings-id-ene (`0c158f6`) er i drift.
+  Spreadsperren gjør at råvarer i praksis ikke handles. Boten kjører `0c158f6`
+  (startet 30. des 11:07:52). Skjermvarsel når boten ikke
   avstemmer (`bedrock-bot-watch.timer`) eller blir liggende død (`OnFailure`),
   nattlig kopi av handelsloggen til `~/bedrock-backup`, feed-arkiv i
   `data/_meta/feed_archive/`. Neste token-utløp ca. 11. jan 2027 kl. 10:53
