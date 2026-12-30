@@ -376,11 +376,11 @@ fetchers:
   # Sub-fase 12.5+ session 112 (ADR-007/008): UNICA Brazil sugar/ethanol
   # halvmånedlige rapporter (Centro-Sul). PDF via poppler-utils + pypdf-
   # fallback. Siden sommeren 2026 kommer rapporten ca. månedlig, med
-  # tall som er 2-3 mnd gamle. Vi sjekker 1. + 16.; report_date endres
+  # tall som er 2-3 mnd gamle. Vi sjekker ukentlig; report_date endres
   # bare når en ny rapport er lagret, derfor månedlig stale_hours.
   unica:
     module: bedrock.fetch.unica
-    cron: "0 21 1,16 * *"        # 1. + 16. i mnd 21:00 Oslo
+    cron: "0 21 * * 5"           # Fre 21:00 Oslo (publiseringsdato varierer)
     stale_hours: 744             # månedlig (31d)
     on_failure: log_and_skip
     table: unica_reports

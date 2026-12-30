@@ -64,7 +64,7 @@ def configs_dir(tmp_path: Path) -> tuple[Path, Path]:
 def _spec() -> FetcherSpec:
     return FetcherSpec(
         module="bedrock.fetch.unica",
-        cron="0 21 1,16 * *",
+        cron="0 21 * * 5",
         stale_hours=744,
         table="unica_reports",
         ts_column="report_date",
@@ -244,7 +244,7 @@ def test_fetch_yaml_has_unica_entry() -> None:
     config = load_fetch_config(Path("config/fetch.yaml"))
     assert "unica" in config.fetchers
     spec = config.fetchers["unica"]
-    assert spec.cron == "0 21 1,16 * *"
+    assert spec.cron == "0 21 * * 5"
     assert spec.stale_hours == 744
     assert spec.table == "unica_reports"
     assert spec.ts_column == "report_date"

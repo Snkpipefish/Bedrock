@@ -956,7 +956,7 @@ Gjeldende fetcher-liste (etter session 149-audit, 21 totalt):
 | seismic | daglig | `*-*-* 04:00:00` | 30 | USGS GeoJSON |
 | cot_euronext | ukentlig (ons) | `Wed *-*-* 18:00:00` | 264 | Euronext HTML |
 | conab | månedlig (15.) | `*-*-15 20:00:00` | 720 | Conab PDF (poppler+pypdf) |
-| unica | halvmånedlig | `*-*-1,16 21:00:00` | 360 | UNICA PDF (poppler+pypdf) |
+| unica | ukentlig sjekk (rapport ~månedlig) | `Fri *-*-* 21:00:00` | 744 | UNICA PDF (poppler+pypdf) |
 | news_intel | daglig 2× | `*-*-* 06,18:30:00` | 14 | Google News RSS |
 | crypto_sentiment | daglig | `*-*-* 07:00:00` | 30 | alternative.me F&G + CoinGecko |
 
