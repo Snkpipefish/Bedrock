@@ -2,6 +2,74 @@
 
 ## Session log (most recent first)
 
+### 2026-12-30 (b) — boten regner av saldoen den har nå
+
+**Hva:** Operatør sa «Rett saldoen». To rettelser er på main:
+- Boten spør megler om saldoen etter hver lukking, også delsalget ved T1, og
+  minst hvert kvarter (`a06b130`). Før spurte den bare ved innlogging.
+- Hver melding til megler får en id som aldri brukes om igjen (`0c158f6`). Uten det
+  kunne noen meldinger bli kastet uten spor, også det nye spørsmålet om saldoen
+  når boten selv har lukket.
+
+**Boten kjører fortsatt `0f5def8`** og tar rettelsene i bruk ved neste start.
+
+**Hvorfor:** Størrelsen på ordrene og dagsgrensen for tap regnes av saldoen. 9 av
+de 34 ordrene i loggen fra 9. nov til 29. des ble regnet av en gammel saldo, på
+det meste vel 3 % for små eller 1 % for store. GBPUSD 29. des ble regnet av
+435 266 NOK, ikke 449 221.
+
+**Id-ene:** Biblioteket brukte minneadresser som id, og de deles ut på nytt. Det
+kunne gå galt på to måter:
+- Svarer megler to ganger på en ordre med samme id (mottatt, så fylt), kunne det
+  boten sendte fra det første svaret kom til det andre var behandlet, bli kastet
+  uten spor. Det gjelder spørsmålet om saldoen, og en ordre eller stopp som ble
+  sendt akkurat da. Om megler svarer slik, er ikke kjent. Loggen viser ikke at noe
+  er gått tapt: alle 34 ordrene ble fylt, og stoppen følger med selve ordren.
+  Stoppen som aldri slo inn på SILVER 22. des, kom ikke av dette.
+- Falt forbindelsen like etter en innlogging og var borte i et halvt minutt eller
+  mer, kunne den neste innloggingen bli kastet før den ble sendt, og boten prøvde
+  ikke igjen før etter tre minutter. I forsøk med 35–90 sekunder uten nett tok 184
+  av 4 378 innlogginger over ett minutt. Nå gjør 0 av 4 375 det. Har ikke skjedd i
+  drift siden 9. nov.
+
+**Kontroll:**
+- Ni uavhengige gjennomganger av de to rettelsene. Den andre runden fant feilen
+  med id-ene. Ellers fant de ingen feil i koden, men flere i tester og tekster, og
+  de er rettet.
+- Spilt av mot loggen med den ekte klienten blir alle 60 størrelsene boten regnet
+  ut siden 9. nov, regnet av riktig saldo. Med koden fra før er 18 feil: de 9
+  ordrene over, og 9 for AUDUSD 9.–10. des som ble sperret og aldri sendt.
+  (Meldingen i `a06b130` sier 56 og 16. Der manglet de fire første og lukkingene
+  boten ba om selv.)
+- 4 630 tester grønne, og 28 av 28 plantede feil avslørt.
+- Dagsgrensen (2 % av saldoen) følger med. På sju uker ville den slått inn ett tap
+  tidligere én gang (27. nov kl. 03:05, ikke 03:24). Ingen ordre ble berørt.
+
+**Se etter, når boten er startet på nytt:** en `[KONTO] Balanse`-linje innen et
+drøyt sekund etter den første lukkingen (`[DEAL-CLOSE]`, eller `PnL patchet med
+ekte deal` når boten lukket selv). Om megler fører resultatet så fort, er ikke
+kjent, for boten har aldri spurt rett etter en lukking. Gjør den ikke det, kommer
+linja ved neste avstemming, senest et kvarter etter, og ordrer i mellomtiden regnes
+av den gamle saldoen.
+
+**Funnet, ikke rettet:**
+- En stor gevinst kan løfte dagsgrensen over dagens tap, og da handler boten igjen
+  samme dag. Før måtte den logge inn på nytt først. Loggen sier likevel «resten av
+  dagen», og neste gang grensen nås den dagen, sier den ingenting (se 29. des
+  (c)). Har ikke skjedd siden 9. nov.
+- Faller forbindelsen i samme sekund som boten selger halvparten ved T1, kan
+  salget gå tapt, og det prøves ikke igjen. Loggen sier likevel at det er gjort.
+  Hele posisjonen får den nye stoppen når boten er inne igjen, så det er ikke
+  farlig. Har ikke skjedd siden 9. nov.
+- Kjøres hele testsuiten i hovedmappa, skriver `test_signals_all_writes_output`
+  over `data/agri_signals.json` uten Coffee og Sugar. Nettsiden mangler dem da til
+  nattjobben kl. 03:30 (mandag til fredag). Kjør den i en egen kopi. Der lager den
+  en tom database, og fem tester feiler neste gang om den ikke fjernes fra kopien.
+
+**Neste:** boten startes på nytt når operatør sier ja. Les skyggen første gang
+rundt 5. januar (kommandoene står i innlegget om trinn 3). Byttet avgjøres
+tidligst rundt 11. januar.
+
 ### 2026-12-30 — den gamle systemkopien av nattjobben er slått av
 
 **Hva:** Operatør sa «Slå den av», og kl. 00:42 ble
@@ -89,7 +157,8 @@ sidene fikk en tråd. Den daglige sjekken er kjørt på nytt av systemet og ser 
   Tapsgrensen skriver den bare én gang per dag. Passeres den to ganger, mangler
   beskjeden i widgeten den andre gangen.
 - Boten leser saldoen bare ved innlogging. GBPUSD i kveld ble regnet av
-  435 266 NOK, ikke ca. 449 221 etter gevinsten på GOLD.
+  435 266 NOK, ikke ca. 449 221 etter gevinsten på GOLD. Rettet 30. des.
+  (`a06b130`), gjelder fra boten er startet på nytt.
 - `bedrock signals-all` avslutter uten feil også når noen instrumenter feiler.
   Tallet står i `n_instruments_failed` i `data/signals_bot.json.last_run.json`,
   men den daglige sjekken leser det ikke. Har ikke skjedd på 1 097 kjøringer.
@@ -2097,12 +2166,14 @@ Verifikasjon: pyright 0/0, ruff clean, **pytest 2929/2929 grønt** (5 min).
   0,5 / 0,25 / 0,125 % (`36d9b30`). Etter dette er tre handler lukket: US100
   28. des (ca. −1,05R), SILVER 29. des (ca. −1R) og GOLD 29. des (+3,3R),
   konto ca. 449 221 NOK.
-- **Bot (2026-12-29):** trinn 1 og 2 i tiltakslista, de tre
+- **Bot (2026-12-30):** trinn 1 og 2 i tiltakslista, de tre
   T1-rettingene (`ead29ed`, `a2caa9a`, `3be6a4c`), de tre
   trail-rettingene (`ee1768e`, `8a3ecf7`, `6ad030c`), vakten mot gammel
   bunn (`2cfe21c`) og den tettede spreadsperren for råvarer (`69f2898`) er i
   drift. Råvarer handles derfor i praksis ikke. Boten kjører `0f5def8`
-  (startet 29. des 17:21:49). Skjermvarsel når boten ikke
+  (startet 29. des 17:21:49). Rettelsene av saldoen (`a06b130`) og
+  meldings-id-ene (`0c158f6`) er på main og tas i bruk ved neste start.
+  Skjermvarsel når boten ikke
   avstemmer (`bedrock-bot-watch.timer`) eller blir liggende død (`OnFailure`),
   nattlig kopi av handelsloggen til `~/bedrock-backup`, feed-arkiv i
   `data/_meta/feed_archive/`. Neste token-utløp ca. 11. jan 2027 kl. 10:53
