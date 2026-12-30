@@ -45,6 +45,15 @@ Forbindelse og innlogging (rettet 2026-12-23 etter gjennomgangen 22. des):
 - Hvert feilsvar fra megler logges på WARNING, og forespørsler som ikke får
   svar logges i stedet for å svelges.
 
+Saldoen (rettet 2026-12-30):
+- Boten spør megler om saldoen ved innlogging, etter hver lukking, innskudd
+  og uttak, og etter hver avstemming. Før spurte den bare ved innlogging, og
+  9 av de 34 ordrene i loggen fra 9. nov til 29. des 2026 fikk størrelsen
+  regnet ut fra en gammel saldo.
+- Megler har en egen melding om at kontoen er endret (2123), men den kom ikke
+  én gang i den tiden. Lukkemeldingen har et saldofelt. Det brukes ikke, for
+  det er aldri kontrollert mot kontoen.
+
 Ikke-ansvar (kommer i senere sessions):
 - Candle-buffere, EMA/ATR — session 43 (`bot/entry.py`)
 - Signal-fetch, price-push — session 42 (`bot/comms.py`)
@@ -61,7 +70,8 @@ Callbacks (alle valgfrie, default = no-op):
 - `on_symbols_ready(client)` — kalt én gang etter symbols-list er
   prosessert og symbol_map er populert. Bot populerer candle-buffere
   her. Kalles FØR subscribe-spots har begynt å fyre events
-- `on_trader_info(balance)` — konto-balanse i kontovaluta
+- `on_trader_info(balance)` — konto-balanse i kontovaluta, hver gang megler
+  har svart på hva den er
 """
 
 from __future__ import annotations
@@ -283,6 +293,19 @@ def _maintenance_text(timestamp: Any) -> str:
 
 
 # ─────────────────────────────────────────────────────────────
+# Saldo
+# ─────────────────────────────────────────────────────────────
+
+
+def _changes_balance(event: Any) -> bool:
+    """Endret hendelsen saldoen? Det gjør en lukking, også av bare en del av
+    posisjonen, og et innskudd eller uttak. En åpning gjør det ikke."""
+    if event.HasField("depositWithdraw"):
+        return True
+    return event.HasField("deal") and event.deal.HasField("closePositionDetail")
+
+
+# ─────────────────────────────────────────────────────────────
 # Callbacks — injiseres fra orchestrator/bot-laget
 # ─────────────────────────────────────────────────────────────
 
@@ -450,6 +473,10 @@ class CtraderClient:
 
         # Konto-info
         self.account_balance: float = 0.0
+        # Sann fra megler har godkjent kontoen til den har svart med saldoen.
+        # Det svaret fører innloggingen videre til symbolene. Senere svar på
+        # samme spørsmål (`request_balance`) gjelder bare saldoen.
+        self._login_awaits_balance: bool = False
 
         # Reconnect-budsjett
         self._reconnect_times: list[float] = []
@@ -917,6 +944,12 @@ class CtraderClient:
             delay_sec, self.send_reconcile
         )
 
+    def request_balance(self) -> None:
+        """Spør megler om saldoen. Svaret kommer til `_on_trader_info`."""
+        req = ProtoOATraderReq()
+        req.ctidTraderAccountId = self._creds.account_id
+        self.send(req)
+
     def quote_age_sec(self, symbol_id: int) -> float:
         """Sekunder siden kursen på symbolet sist rørte seg (uendelig når den
         ikke har rørt seg etter innlogging).
@@ -1123,15 +1156,20 @@ class CtraderClient:
         # ingenting, og andre token-feil gir fortsatt FATAL.
         self._refresh_attempted = False
         self._disk_reload_attempted = False
-        req = ProtoOATraderReq()
-        req.ctidTraderAccountId = self._creds.account_id
-        self.send(req)
+        self._login_awaits_balance = True
+        self.request_balance()
 
     def _on_trader_info(self, res: Any) -> None:
+        logging_in = self._login_awaits_balance
+        self._login_awaits_balance = False
         # Balanse i cent → kontovaluta
-        self.account_balance = res.trader.balance / 100.0
-        log.info("[KONTO] Balanse: %.2f", self.account_balance)
-        self._callbacks.on_trader_info(self.account_balance)
+        balance = res.trader.balance / 100.0
+        if logging_in or balance != self.account_balance:
+            log.info("[KONTO] Balanse: %.2f", balance)
+        self.account_balance = balance
+        self._callbacks.on_trader_info(balance)
+        if not logging_in:
+            return
         req = ProtoOASymbolsListReq()
         req.ctidTraderAccountId = self._creds.account_id
         req.includeArchivedSymbols = False
@@ -1437,6 +1475,9 @@ class CtraderClient:
             self._callbacks.on_execution(event)
         except Exception:
             log.exception("[CALLBACK] on_execution feilet")
+        # Også når callbacken feiler: saldoen er endret uansett.
+        if _changes_balance(event):
+            self.request_balance()
 
     def _on_trailing_sl_changed(self, event: Any) -> None:
         try:
@@ -1697,6 +1738,9 @@ class CtraderClient:
             self._callbacks.on_reconcile(res)
         except Exception:
             log.exception("[CALLBACK] on_reconcile feilet")
+        # Fanger det boten ikke fikk melding om (en tapt lukking, et uttak).
+        # Til slutt, så en stopp callbacken sender på nytt, går ut først.
+        self.request_balance()
 
     # ─────────────────────────────────────────────────────────
     #  Heartbeat + watchdog

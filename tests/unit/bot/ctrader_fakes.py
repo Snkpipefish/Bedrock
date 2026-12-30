@@ -16,8 +16,8 @@ leveres ETTER at `connect()` har returnert, slik at botens
 (Automat nekter `whenConnected()` midt i en overgang; et synkront falskt
 endepunkt gjør derfor at innloggingen aldri blir sendt.)
 
-Brukes av test_ctrader_reconnect.py, test_ctrader_token_relogin.py og
-test_ctrader_error_logging.py.
+Brukes av test_ctrader_reconnect.py, test_ctrader_token_relogin.py,
+test_ctrader_error_logging.py og tests/logical/test_bot_balance.py.
 """
 
 from __future__ import annotations
@@ -331,6 +331,7 @@ class FakeBroker:
         # `spot_interval` sekund, og én gang for hvert abonnement, også når
         # markedet er stengt (`spot_interval` None).
         self.quotes = {1: (108_500, 108_510)}
+        self.balance = 425_830.26
         self.received: list[Received] = []
         self._spot_loops: dict[int, task.LoopingCall] = {}
 
@@ -462,7 +463,7 @@ class FakeBroker:
             res = ProtoOATraderRes()
             res.ctidTraderAccountId = ACCOUNT_ID
             res.trader.ctidTraderAccountId = ACCOUNT_ID
-            res.trader.balance = 42_583_026
+            res.trader.balance = round(self.balance * 100)
             res.trader.depositAssetId = 1
             return res
         if isinstance(payload, ProtoOASymbolsListReq):
