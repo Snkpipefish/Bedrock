@@ -76,6 +76,7 @@ Callbacks (alle valgfrie, default = no-op):
 
 from __future__ import annotations
 
+import itertools
 import logging
 import math
 import os
@@ -518,8 +519,10 @@ class CtraderClient:
 
         # Forespørsler som venter på svar: meldings-id → beskrivelse. Brukes
         # til å si hvilken forespørsel et feilsvar eller tidsavbrudd gjaldt.
-        # Nøkkelen er bibliotekets egen meldings-id, `str(id(deferred))`.
         self._pending_requests: dict[str, str] = {}
+        # Id-en til neste melding (se `send`). Teller fra klokka, så den ikke blir
+        # lik en fra før en omstart.
+        self._message_ids = itertools.count(int(time.time() * 1000))
         self._lock = Lock()
 
         # Refresh-token-flow: maks ett forsøk mellom to vellykkede
@@ -873,6 +876,11 @@ class CtraderClient:
         Før kontoen er innlogget sendes bare innloggings-meldingene. Alt
         annet ville megler avvist, og biblioteket ville holdt det igjen og
         sendt det FØR innloggingen på neste forbindelse.
+
+        Hver melding får en id som aldri brukes om igjen. Uten den bruker
+        biblioteket minneadressen til svar-objektet, og den deles ut på nytt når
+        objektet er borte. Da kunne en ny melding bli tatt for besvart og kastet
+        uten spor, og en gammel bli sendt på neste forbindelse.
         """
         if self.client is None:
             log.debug("[SEND] client ikke initialisert — hopper over")
@@ -885,15 +893,14 @@ class CtraderClient:
                 desc,
             )
             return None
+        # Megler sender id-en tilbake i svaret, også i feilsvar.
+        msg_id = str(next(self._message_ids))
         try:
-            d = self.client.send(message, responseTimeoutInSeconds=timeout)
+            d = self.client.send(message, clientMsgId=msg_id, responseTimeoutInSeconds=timeout)
         except Exception as e:
             log.warning("[SEND] %s ikke sendt: %s", desc, e)
             return None
         try:
-            # Biblioteket bruker str(id(deferred)) som meldings-id når vi ikke
-            # oppgir en; megler sender den tilbake i svaret, også i feilsvar.
-            msg_id = str(id(d))
             self._pending_requests[msg_id] = desc
             d.addCallbacks(
                 self._request_answered,

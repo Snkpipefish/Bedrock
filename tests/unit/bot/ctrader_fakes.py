@@ -17,7 +17,8 @@ leveres ETTER at `connect()` har returnert, slik at botens
 endepunkt gjør derfor at innloggingen aldri blir sendt.)
 
 Brukes av test_ctrader_reconnect.py, test_ctrader_token_relogin.py,
-test_ctrader_error_logging.py og tests/logical/test_bot_balance.py.
+test_ctrader_error_logging.py, test_ctrader_message_ids.py og
+tests/logical/test_bot_balance.py.
 """
 
 from __future__ import annotations
@@ -292,6 +293,52 @@ _ORDER_REQUESTS: tuple[type, ...] = (
 )
 
 
+# ── hendelser megler sender om ordrer og saldo ──
+
+
+def execution(kind: str) -> Any:
+    event = ProtoOAExecutionEvent()
+    event.ctidTraderAccountId = ACCOUNT_ID
+    event.executionType = ProtoOAExecutionType.Value(kind)
+    return event
+
+
+def opened() -> Any:
+    event = execution("ORDER_FILLED")
+    deal = event.deal
+    deal.dealId = deal.orderId = deal.positionId = deal.symbolId = 1
+    deal.volume = deal.filledVolume = 1000
+    deal.createTimestamp = deal.executionTimestamp = 0
+    deal.tradeSide, deal.dealStatus = 1, 2
+    return event
+
+
+def closed() -> Any:
+    event = opened()
+    detail = event.deal.closePositionDetail
+    detail.entryPrice = 1.08
+    detail.grossProfit = detail.swap = detail.commission = detail.balance = 0
+    return event
+
+
+def half_sold() -> Any:
+    """Som ved T1: en del er solgt, og posisjonen er fortsatt åpen."""
+    event = closed()
+    position = event.position
+    position.positionId = position.positionStatus = 1
+    position.swap = 0
+    position.tradeData.symbolId = position.tradeData.volume = position.tradeData.tradeSide = 1
+    return event
+
+
+def withdrawn() -> Any:
+    event = execution("DEPOSIT_WITHDRAW")
+    operation = event.depositWithdraw
+    operation.operationType = operation.balanceHistoryId = 1
+    operation.balance = operation.delta = operation.changeBalanceTimestamp = 0
+    return event
+
+
 @dataclass
 class Received:
     conn: int
@@ -320,6 +367,10 @@ class FakeBroker:
         self.silent: set[type] = set()
         # Forespørselstype → (errorCode, description), brukes én gang.
         self.reject_once: dict[type, tuple[str, str]] = {}
+        # Forespørselstype → hendelsen som kommer etter svaret, med samme
+        # meldings-id (en ordre er først mottatt og så fylt). Om den ekte
+        # megleren gjør det slik, er ikke kjent.
+        self.follow_up: dict[type, Any] = {}
         # Hva megler sender når den oppdager utløpt token på en innlogget
         # sesjon: "event+error" = 2164 og feilsvar i samme segment (som
         # 12. des 2026 00:53:13), "error" = bare feilsvaret, "event" = bare 2164.
@@ -453,6 +504,8 @@ class FakeBroker:
         if kind in self.silent:
             return
         tr.deliver(self._normal_response(payload), mid)
+        if kind in self.follow_up:
+            self.clock.callLater(self.latency, tr.deliver, self.follow_up[kind], mid)
         if kind in (ProtoOASubscribeSpotsReq, ProtoOASubscribeLiveTrendbarReq):
             wanted = payload.symbolId if kind is ProtoOASubscribeSpotsReq else [payload.symbolId]
             for symbol_id in self.quotes.keys() & set(wanted):
@@ -485,10 +538,7 @@ class FakeBroker:
             res.symbolId = payload.symbolId
             return res
         if isinstance(payload, _ORDER_REQUESTS):
-            res = ProtoOAExecutionEvent()
-            res.ctidTraderAccountId = ACCOUNT_ID
-            res.executionType = ProtoOAExecutionType.Value("ORDER_ACCEPTED")
-            return res
+            return execution("ORDER_ACCEPTED")
         simple: dict[type, type] = {
             ProtoOASubscribeSpotsReq: ProtoOASubscribeSpotsRes,
             ProtoOASubscribeLiveTrendbarReq: ProtoOASubscribeLiveTrendbarRes,

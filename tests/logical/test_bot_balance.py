@@ -20,14 +20,12 @@ import pytest
 from ctrader_open_api.messages.OpenApiCommonMessages_pb2 import ProtoHeartbeatEvent
 from ctrader_open_api.messages.OpenApiMessages_pb2 import (
     ProtoOAAmendPositionSLTPReq,
-    ProtoOAExecutionEvent,
     ProtoOANewOrderReq,
     ProtoOAReconcileReq,
     ProtoOASubscribeSpotsReq,
     ProtoOASymbolsListReq,
     ProtoOATraderReq,
 )
-from ctrader_open_api.messages.OpenApiModelMessages_pb2 import ProtoOAExecutionType
 from twisted.internet.error import ConnectionDone
 
 from bedrock.bot.config import BotConfig
@@ -35,11 +33,15 @@ from bedrock.bot.entry import EntryEngine
 from bedrock.bot.safety import SafetyMonitor
 from bedrock.bot.state import Candle, TradePhase, TradeState
 from tests.unit.bot.ctrader_fakes import (
-    ACCOUNT_ID,
     Rig,
     build_rig,
     capture_bot_log,
+    closed,
+    execution,
+    half_sold,
     log_lines,
+    opened,
+    withdrawn,
 )
 
 AT_LOGIN = 435_266.14
@@ -56,52 +58,6 @@ def rig(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> Ri
     r.login()
     caplog.clear()
     return r
-
-
-# ── meldinger fra megler ─────────────────────────────────────
-
-
-def _execution(kind: str) -> Any:
-    event = ProtoOAExecutionEvent()
-    event.ctidTraderAccountId = ACCOUNT_ID
-    event.executionType = ProtoOAExecutionType.Value(kind)
-    return event
-
-
-def _opened() -> Any:
-    event = _execution("ORDER_FILLED")
-    deal = event.deal
-    deal.dealId = deal.orderId = deal.positionId = deal.symbolId = 1
-    deal.volume = deal.filledVolume = 1000
-    deal.createTimestamp = deal.executionTimestamp = 0
-    deal.tradeSide, deal.dealStatus = 1, 2
-    return event
-
-
-def _closed() -> Any:
-    event = _opened()
-    detail = event.deal.closePositionDetail
-    detail.entryPrice = 1.08
-    detail.grossProfit = detail.swap = detail.commission = detail.balance = 0
-    return event
-
-
-def _half_sold() -> Any:
-    """Som ved T1: en del er solgt, og posisjonen er fortsatt åpen."""
-    event = _closed()
-    position = event.position
-    position.positionId = position.positionStatus = 1
-    position.swap = 0
-    position.tradeData.symbolId = position.tradeData.volume = position.tradeData.tradeSide = 1
-    return event
-
-
-def _withdrawn() -> Any:
-    event = _execution("DEPOSIT_WITHDRAW")
-    operation = event.depositWithdraw
-    operation.operationType = operation.balanceHistoryId = 1
-    operation.balance = operation.delta = operation.changeBalanceTimestamp = 0
-    return event
 
 
 def _receive(rig: Rig, message: Any) -> None:
@@ -175,7 +131,7 @@ def test_next_order_is_sized_from_the_balance_after_a_win(rig: Rig, tmp_path: Pa
     before = trader.order()
 
     rig.broker.balance = AFTER_THE_WIN
-    _receive(rig, _closed())
+    _receive(rig, closed())
     after = trader.order()
 
     assert before is not None and after is not None
@@ -190,7 +146,7 @@ def test_daily_loss_limit_follows_the_balance_down(rig: Rig, tmp_path: Path) -> 
     assert trader.order() is not None
 
     rig.broker.balance = 200_000.0
-    _receive(rig, _withdrawn())
+    _receive(rig, withdrawn())
 
     assert trader.order() is None
 
@@ -200,7 +156,7 @@ def test_daily_loss_limit_follows_the_balance_down(rig: Rig, tmp_path: Path) -> 
 
 @pytest.mark.parametrize(
     ("message", "questions"),
-    [(_closed(), 1), (_withdrawn(), 1), (_opened(), 0), (_execution("ORDER_ACCEPTED"), 0)],
+    [(closed(), 1), (withdrawn(), 1), (opened(), 0), (execution("ORDER_ACCEPTED"), 0)],
     ids=["lukket", "uttak", "åpnet", "ordre mottatt"],
 )
 def test_bot_asks_only_after_messages_that_change_the_balance(
@@ -214,7 +170,7 @@ def test_bot_asks_only_after_messages_that_change_the_balance(
 
 
 def test_both_the_half_sale_and_the_rest_update_the_balance(rig: Rig) -> None:
-    for message, balance in ((_half_sold(), 438_293.04), (_closed(), 441_980.57)):
+    for message, balance in ((half_sold(), 438_293.04), (closed(), 441_980.57)):
         rig.broker.balance = balance
         _receive(rig, message)
         assert rig.bot.account_balance == balance
@@ -230,7 +186,7 @@ def test_close_the_bot_never_heard_of_is_caught_by_the_next_reconcile(rig: Rig) 
 def test_refused_question_keeps_the_balance_and_is_asked_again(rig: Rig) -> None:
     rig.broker.balance = AFTER_THE_WIN
     rig.broker.reject_once[ProtoOATraderReq] = ("REQUEST_FREQUENCY_EXCEEDED", "for mange")
-    _receive(rig, _closed())
+    _receive(rig, closed())
     assert rig.bot.account_balance == AT_LOGIN
 
     rig.run(RECONCILE_EVERY)
@@ -266,7 +222,7 @@ def test_bot_asks_even_when_handling_the_message_fails(rig: Rig, callback: str) 
     rig.broker.balance = AFTER_THE_WIN
 
     if callback == "on_execution":
-        _receive(rig, _closed())
+        _receive(rig, closed())
     else:
         rig.run(RECONCILE_EVERY)
 
@@ -281,7 +237,7 @@ def test_answer_does_not_start_the_login_over(rig: Rig) -> None:
     gang, ville boten abonnert på alle kursene på nytt etter hver lukking."""
     before = len(rig.broker.received)
 
-    rig.transport.deliver(_closed())
+    rig.transport.deliver(closed())
     rig.run(60)
 
     kinds = {r.kind for r in rig.broker.received[before:]}
@@ -295,7 +251,7 @@ def test_close_and_reconcile_during_login_give_one_symbol_list(rig: Rig) -> None
     rig.transport.lost(ConnectionDone())
     rig.broker.balance = AFTER_THE_WIN
     rig.run_until(lambda: rig.bot._account_authed, timeout=60, step=0.05)
-    rig.transport.deliver(_closed())
+    rig.transport.deliver(closed())
     rig.bot.send_reconcile()
     rig.run(20)
 

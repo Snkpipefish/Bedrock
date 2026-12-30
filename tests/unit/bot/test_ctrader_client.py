@@ -17,10 +17,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 
+import bedrock.bot.ctrader_client as cc
 from bedrock.bot.config import ReconnectConfig, StartupOnlyConfig
 from bedrock.bot.ctrader_client import (
     AGRI_SYMBOL_INFO_PATH,
@@ -466,7 +467,23 @@ def test_send_with_client_calls_underlying(client: CtraderClient) -> None:
     client._account_authed = True
     msg = MagicMock()
     client.send(msg, timeout=15)
-    fake.send.assert_called_once_with(msg, responseTimeoutInSeconds=15)
+    fake.send.assert_called_once_with(msg, clientMsgId=ANY, responseTimeoutInSeconds=15)
+
+
+def test_send_never_uses_an_id_twice_not_even_after_a_restart(
+    creds: CtraderCredentials, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids: list[str] = []
+    for started in (1_797_000_000.0, 1_797_000_001.0):
+        monkeypatch.setattr(cc, "time", SimpleNamespace(time=MagicMock(return_value=started)))
+        client = CtraderClient(credentials=creds, demo=True, startup_config=StartupOnlyConfig())
+        client.client = fake = MagicMock()
+        client._account_authed = True
+        for _ in range(500):
+            client.send(MagicMock())
+        ids += [call.kwargs["clientMsgId"] for call in fake.send.call_args_list]
+
+    assert len(set(ids)) == len(ids) == 1000
 
 
 def test_send_swallows_exception(client: CtraderClient) -> None:
